@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rivendell · Imladris — Coloured Pencil 3D World</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%231b1813'/%3E%3Cpath d='M16 3 L19 12 L28 9 L21 16 L28 23 L19 20 L16 29 L13 20 L4 23 L11 16 L4 9 L13 12 Z' fill='none' stroke='%23e8c878' stroke-width='2'/%3E%3C/svg%3E" />
+  <script type="module" crossorigin src="./assets/index-B7amj17p.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-CBP2bHpg.css">
+</head>
+<body>
+  <div id="app" aria-label="Rivendell 3D coloured pencil world"></div>
+
+  <div id="loader" role="status" aria-live="polite">
+    <div class="loader-card">
+      <svg viewBox="0 0 120 120" width="108" height="108" aria-hidden="true">
+        <circle cx="60" cy="60" r="45" fill="none" stroke="#d8b263" stroke-width="1.6" stroke-dasharray="6 4" class="spin-ring" />
+        <circle cx="60" cy="60" r="36" fill="none" stroke="#d8b263" stroke-width="1" opacity="0.6" />
+        <path d="M60 26 L66 48 L88 42 L70 60 L88 78 L66 72 L60 94 L54 72 L32 78 L50 60 L32 42 L54 48 Z" fill="none" stroke="#f0cf7e" stroke-width="1.8" />
+      </svg>
+      <h1>Rivendell · Imladris</h1>
+      <p class="loader-en">Sketching the valley in coloured pencil…</p>
+      <p class="loader-zh">正在以彩铅勾勒瑞文戴尔的飞瀑与楼阁……</p>
+    </div>
+  </div>
+
+  <div id="npc-labels" aria-hidden="true"></div>
+  <div id="rune-stage"></div>
+
+  <div id="hud">
+    <header class="brand-card" aria-label="Location">
+      <div class="brand-kicker">IMLADRIS · LAST HOMELY HOUSE EAST OF THE SEA</div>
+      <h1>Rivendell <span>Imladris</span></h1>
+      <div class="brand-sub">幽谷 · 瑞文戴尔（彩铅素描世界）</div>
+      <div class="zone-block">
+        <div id="zone-name" class="zone-en">Forest Overlook</div>
+        <div class="zone-zh-row">
+          <span id="zone-zh">南林观景台</span>
+          <span class="zone-dot">·</span>
+          <span id="zone-sub">幽谷深处</span>
+        </div>
+      </div>
+    </header>
+
+    <div class="toolbar" role="toolbar" aria-label="World settings">
+      <button id="btn-music" class="hud-btn" type="button" aria-pressed="false" title="开关背景音乐 Toggle music (B)">♪ Music: Off</button>
+      <button id="btn-music-menu" class="hud-btn caret-btn" type="button" aria-expanded="false" aria-controls="music-panel" title="配乐选项 Music options">▾</button>
+      <button id="btn-bird" class="hud-btn" type="button" aria-pressed="false" title="鸟瞰镜头 Cinematic bird view (C)">◈ Bird View <kbd>C</kbd></button>
+      <button id="btn-quality" class="hud-btn" type="button" title="画质：高清 / 10倍超清采样 / 流畅。快捷键 Q">Detail: High <kbd>Q</kbd></button>
+      <button id="btn-style" class="hud-btn" type="button" title="切换画风 Switch style (V)">Style: Colour Pencil</button>
+      <button id="btn-map" class="hud-btn" type="button" aria-haspopup="dialog" title="传送地图 Fast travel map (M)">Map <kbd>M</kbd></button>
+      <button id="btn-help" class="hud-btn" type="button" aria-haspopup="dialog" title="设置与帮助 Settings & help (H)">Settings</button>
+    </div>
+
+    <section id="music-panel" class="popover hidden" aria-label="Music settings">
+      <h2>Music · 配乐</h2>
+      <label class="field-row" for="music-vol">
+        <span>Volume · 音量</span>
+        <input id="music-vol" type="range" min="0" max="100" value="65" />
+      </label>
+      <button id="btn-audio-file" class="gold-btn" type="button">Import local LOTR soundtrack…</button>
+      <input id="audio-file" type="file" accept="audio/*" hidden />
+      <p class="small-note">Built-in score is an original Web Audio elven harp, choir &amp; river soundscape. To hear Howard Shore’s score, import your own mp3/ogg file above.<br />内置为原创合成配乐（避免版权问题），也可导入你本地收藏的原声文件循环播放。</p>
+      <div id="music-track-name" class="track-name">Track: Original elven harp &amp; river echoes</div>
+      <button id="btn-builtin" class="gold-btn" type="button">Use built-in elven score</button>
+    </section>
+
+    <section id="npc-dialog" class="npc-dialog hidden" role="status" aria-live="polite" aria-label="Conversation">
+      <button id="npc-close" class="npc-close" type="button" aria-label="Close dialogue">✕</button>
+      <div id="npc-tengwar" class="npc-teng-wrap"></div>
+      <h2 id="npc-name">Elrond</h2>
+      <div id="npc-role" class="npc-role"></div>
+      <p id="npc-elvish" class="npc-elvish"></p>
+      <p id="npc-line-en" class="npc-en"></p>
+      <p id="npc-line-zh" class="npc-zh"></p>
+      <div id="npc-source" class="npc-source"></div>
+    </section>
+
+    <div class="controls-hint" aria-label="Controls summary">
+      <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move &nbsp; <kbd>Shift</kbd> Run &nbsp; <kbd>Space</kbd> Jump</div>
+      <div>Drag to look / click to lock &nbsp; · &nbsp; Wheel zoom</div>
+      <div><kbd>F</kbd> Sword &nbsp; <kbd>G</kbd> Strike &nbsp; <kbd>E</kbd> Speak / Inspect</div>
+      <div><kbd>M</kbd> Map &nbsp; <kbd>B</kbd> Music &nbsp; <kbd>V</kbd> Style &nbsp; <kbd>P</kbd> Sketch</div>
+      <div class="hint-zh">移动 · 视角 · 跳跃 · 拔剑 · 交谈 · 地图 · 配乐 · 画风 · 存画</div>
+    </div>
+
+    <div class="minimap-wrap">
+      <div class="minimap-title">Imladris · <span id="compass-label">N ↑</span></div>
+      <canvas id="minimap" width="230" height="230" role="img" aria-label="Map of Rivendell with player position"></canvas>
+    </div>
+
+    <div id="bird-hint" class="bird-hint hidden" role="status">
+      <strong>The Valley of Imladris</strong><span>电影式鸟瞰 · CINEMATIC OVERLOOK</span>
+      <div><kbd>Drag</kbd> Orbit &nbsp; <kbd>Wheel</kbd> Zoom &nbsp; <kbd>W A S D</kbd> Pan &nbsp; <kbd>C</kbd> Return</div>
+      <small>拖动环绕 · 滚轮缩放 · 右键拖动平移 · C 返回阿拉贡</small>
+    </div>
+
+    <div id="interact-prompt" class="interact-prompt hidden"></div>
+
+    <div id="status-bar" class="status-bar">
+      <span id="weapon-state">Andúril sheathed</span>
+      <span class="sep">|</span>
+      <span id="pos-state">Explored 0</span>
+      <span class="sep">|</span>
+      <span id="fps-state">-- fps</span>
+    </div>
+
+    <div id="reticle" aria-hidden="true"></div>
+  </div>
+
+  <dialog id="map-modal" class="modal parchment" aria-labelledby="map-title">
+    <div class="modal-head">
+      <div>
+        <h2 id="map-title">Map of Rivendell</h2>
+        <p class="modal-sub">瑞文戴尔全图传送 · 山谷、高花园与书室均可步行探索</p>
+      </div>
+      <button class="close-btn" type="button" data-close="map-modal" aria-label="Close map">✕</button>
+    </div>
+    <p class="modal-intro">Destinations combine film observation, book derivation and reconstruction choices, labelled on every card and rune. River, tributaries and pools are drawn from the shared watercourse graph; click any listed destination to travel.</p>
+    <figure class="world-overview-wrap">
+      <canvas id="world-overview" width="720" height="480" role="img" aria-label="Expanded Rivendell valley overview with terrain, river, paths, destinations and player position"></canvas>
+      <figcaption>THE EXPANDED VALLEY · 520 m explorable radius · 0.85 km² <span>十倍可探索面积 · 实地形总览</span></figcaption>
+    </figure>
+    <div id="map-list" class="map-list"></div>
+  </dialog>
+
+  <dialog id="help-modal" class="modal parchment" aria-labelledby="help-title">
+    <div class="modal-head">
+      <div>
+        <h2 id="help-title">Settings &amp; Controls</h2>
+        <p class="modal-sub">彩铅素描调节与操作说明</p>
+      </div>
+      <button class="close-btn" type="button" data-close="help-modal" aria-label="Close settings">✕</button>
+    </div>
+    <div class="settings-grid">
+      <label class="field-row" for="set-hatch">
+        <span>Coloured hatching<small>彩铅排线浓度</small></span>
+        <input id="set-hatch" type="range" min="20" max="140" value="85" />
+      </label>
+      <label class="field-row" for="set-edge">
+        <span>Ink outlines<small>轮廓墨线强度</small></span>
+        <input id="set-edge" type="range" min="30" max="140" value="100" />
+      </label>
+      <label class="field-row" for="set-wobble">
+        <span>Hand wobble<small>手绘抖线（低=更锐利）</small></span>
+        <input id="set-wobble" type="range" min="0" max="200" value="18" />
+      </label>
+      <label class="field-row" for="set-camsens">
+        <span>Camera sensitivity<small>视角灵敏度</small></span>
+        <input id="set-camsens" type="range" min="20" max="200" value="100" />
+      </label>
+    </div>
+    <h3>Controls · 操作</h3>
+    <ul class="help-list">
+      <li><kbd>W A S D</kbd> move, <kbd>Shift</kbd> run, <kbd>Space</kbd> jump — 移动、疾跑、跳跃。</li>
+      <li>Drag left mouse to orbit, or click view to lock pointer (<kbd>Esc</kbd> releases); scroll wheel to zoom — 拖动转视角，滚轮缩放。</li>
+      <li><kbd>E</kbd> speak to nearby Elves or inspect lore objects (the One Ring, Narsil shards) — 与 NPC 交谈或查看圣物。</li>
+      <li><kbd>F</kbd> draw / sheathe Andúril, <kbd>G</kbd> or left-click strike — 拔剑与挥剑。</li>
+      <li><kbd>C</kbd> cinematic bird view: drag to orbit, scroll to zoom, <kbd>W A S D</kbd> or right-drag to pan; <kbd>C</kbd> returns to Aragorn — 鸟瞰、环绕、缩放与平移。</li>
+      <li><kbd>Q</kbd> High / Ultra 10× pixel sampling / Balanced. Ultra uses 4× MSAA; <kbd>P</kbd> renders a PNG at 10× the native pixel count — 高清、10倍超清采样与流畅模式，保存十倍像素画稿。</li>
+      <li><kbd>B</kbd> music toggle, <kbd>V</kbd> cycle Colour Pencil → Graphite → Line Art → Colour 3D, <kbd>M</kbd> map, <kbd>H</kbd> settings.</li>
+    </ul>
+    <div class="modal-actions">
+      <button id="btn-photo" class="ink-btn" type="button">Save 10× sketch PNG (P)</button>
+      <button id="btn-reset" class="ink-btn" type="button">Return to Overlook</button>
+    </div>
+  </dialog>
+
+</body>
+</html>
