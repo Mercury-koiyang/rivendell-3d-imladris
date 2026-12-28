@@ -21,6 +21,8 @@ uniform float uMode; // 0 colored pencil, 1 graphite, 2 crisp line art, 3 raw co
 uniform float uHatch;
 uniform float uEdge;
 uniform float uWobble;
+uniform float uAsh;
+uniform float uMarsh;
 varying vec2 vUv;
 
 float hash21(vec2 p) {
@@ -138,32 +140,35 @@ void main() {
   if (uMode < 0.5) {
     // ============ COLORED PENCIL (彩铅) ============
     vec3 sceneCol = sampleSrgb(uv);
-    vec3 paperCol = vec3(0.97, 0.952, 0.915) * (0.975 + 0.03 * pulp + 0.016 * (paperTooth - 0.5));
+    float uPaper = clamp(max(uAsh, uMarsh * 0.55), 0.0, 1.0);
+    // Medium cool-grey toned drawing paper: charcoal pigments draw darker, ember/ochre pencils glow brighter, outlines crisp.
+    vec3 ashPaper = mix(vec3(0.56, 0.54, 0.56), vec3(0.56, 0.62, 0.61), clamp(uMarsh, 0.0, 1.0) * (1.0 - uAsh));
+    vec3 paperBase = mix(vec3(0.97, 0.952, 0.915), ashPaper, uPaper);
+    vec3 paperCol = paperBase * (0.975 + 0.03 * pulp + 0.016 * (paperTooth - 0.5));
 
-    // Directional scumble strokes in pigment (colored pencil laid at an angle)
     float scumble = hatchStroke(fragCss, -34.0, 4.6, 1.05, 7.0);
-    float toothFactor = 0.76 + 0.38 * paperTooth; // paper grain tooth shows through pigment
+    float toothFactor = mix(0.76 + 0.38 * paperTooth, 0.88 + 0.24 * paperTooth, uPaper);
 
-    // Pigment opacity: rich coloured-pencil laydown even in sunlit colours, grainy paper tooth still visible
-    float pigmentAlpha = clamp(0.92 - (toneL - 0.32) * 0.58, 0.38, 0.95) * toothFactor;
+    float pigmentAlpha = clamp(0.92 - (toneL - 0.32) * 0.58, mix(0.38, 0.56, uPaper), 0.95) * toothFactor;
     pigmentAlpha *= (0.88 + 0.2 * scumble * (0.6 + 0.6 * (1.0 - toneL)));
     float lScene = lumaOf(sceneCol);
-    vec3 vivid = clamp(mix(vec3(lScene), sceneCol, 1.32), 0.0, 1.0);
+    vec3 vivid = clamp(mix(vec3(lScene), sceneCol, mix(1.32, 1.56, uAsh)), 0.0, 1.0);
 
-    col = mix(paperCol, vivid, clamp(pigmentAlpha, 0.0, 0.93));
+    col = mix(paperCol, vivid, clamp(pigmentAlpha, 0.0, 0.95));
+    // Hot emissive lava/Eye highlights retain luminous colour on dark toned paper
+    col = mix(col, vivid, uAsh * smoothstep(0.58, 0.95, lScene) * 0.8);
 
-    // Colored cross-hatching in shadows: tinted dark hue of local object color + sepia graphite
     float h1 = hatchStroke(fragCss, -32.0, 6.2, 1.15, 1.0) * smoothstep(0.68, 0.50, toneL);
     float h2 = hatchStroke(fragCss, 39.0, 5.8, 1.25, 2.0) * smoothstep(0.50, 0.34, toneL);
     float h3 = hatchStroke(fragCss, -76.0, 5.0, 1.35, 3.0) * smoothstep(0.33, 0.19, toneL);
     float hatch = 1.0 - (1.0 - h1) * (1.0 - h2) * (1.0 - h3);
     hatch *= uHatch * (0.72 + 0.4 * paperTooth);
 
-    vec3 hueInk = mix(vivid * 0.42, vec3(0.18, 0.15, 0.12), 0.38);
+    vec3 hueInk = mix(vivid * 0.42, mix(vec3(0.18, 0.15, 0.12), vec3(0.13, 0.06, 0.05), uAsh), 0.38);
     col = mix(col, hueInk, clamp(hatch * 0.58, 0.0, 0.85));
 
-    // Warm sepia / local-hue pencil outlines (roofs sienna, foliage olive, stone umber)
     vec3 outlineCol = mix(vec3(0.20, 0.155, 0.115), vivid * 0.28, 0.45);
+    outlineCol = mix(outlineCol, mix(vec3(0.10, 0.05, 0.04), vivid * 0.25, 0.4), uAsh);
     float edge = max(depthEdge, normalEdge) * uEdge * distAtten;
     edge = clamp(pow(edge, 0.85), 0.0, 1.0);
     float det = detailInk * uEdge * mix(1.0, 0.55, clamp(dC / 1000.0, 0.0, 1.0));
@@ -171,14 +176,16 @@ void main() {
     col = mix(col, outlineCol, clamp(det * 0.88, 0.0, 0.9));
     col = mix(col, mix(outlineCol, vec3(0.14, 0.11, 0.09), 0.35), clamp(edge * 0.94, 0.0, 0.95));
 
-    // Warm golden-misty atmospheric fade (like Alan Lee / movie golden haze)
-    vec3 hazeCol = vec3(0.82, 0.86, 0.83);
-    col = mix(col, hazeCol, fog * 0.24);
+    vec3 hazeCol = mix(vec3(0.82, 0.86, 0.83), vec3(0.52, 0.36, 0.38), uAsh);
+    hazeCol = mix(hazeCol, vec3(0.48, 0.58, 0.57), clamp(uMarsh, 0.0, 1.0) * 0.6);
+    col = mix(col, hazeCol, fog * mix(0.24, 0.20, uPaper));
   } else if (uMode < 1.5) {
     // ============ GRAPHITE PENCIL (黑白铅笔) ============
     vec3 s = sampleSrgb(uv);
     float gl = lumaOf(s);
-    vec3 paperCol = vec3(0.97, 0.952, 0.915) * (0.975 + 0.025 * pulp + 0.016 * (paperTooth - 0.5));
+    float uPaper = clamp(max(uAsh, uMarsh * 0.6), 0.0, 1.0);
+    vec3 paperCol = mix(vec3(0.97, 0.952, 0.915), mix(vec3(0.42, 0.39, 0.37), vec3(0.45, 0.50, 0.50), uMarsh * 0.5), uPaper)
+                  * (0.975 + 0.025 * pulp + 0.016 * (paperTooth - 0.5));
     float gTone = mix(gl, toneL, 0.4);
     float h1 = hatchStroke(fragCss, -32.0, 6.4, 1.22, 1.0) * smoothstep(0.67, 0.49, gTone);
     float h2 = hatchStroke(fragCss, 39.0, 5.9, 1.32, 2.0) * smoothstep(0.50, 0.33, gTone);
@@ -192,14 +199,19 @@ void main() {
     float det = detailInk * uEdge * mix(1.0, 0.3, clamp(dC / 220.0, 0.0, 1.0));
     float density = 1.0 - (1.0 - clamp(shadeInk, 0.0, 0.9)) * (1.0 - det * 0.88) * (1.0 - edge * 0.96);
     density = mix(density * (0.88 + 0.18 * paperTooth), density * 0.3, fog);
-    col = mix(paperCol, vec3(0.15, 0.14, 0.13), clamp(density, 0.0, 0.95));
+    col = mix(paperCol, vec3(0.12, 0.11, 0.10), clamp(density, 0.0, 0.95));
+    // Chalk highlight strokes on toned paper so graphite mode stays legible in Mordor
+    float chalk = (h1 * 0.6 + h2 * 0.4) * smoothstep(0.42, 0.82, gTone) * uPaper * uHatch;
+    col = mix(col, vec3(0.72, 0.69, 0.64), clamp(chalk * 0.55 + smoothstep(0.62, 0.95, gTone) * uPaper * 0.22, 0.0, 0.6));
   } else {
     // ============ CRISP LINE ART (清晰线稿) ============
+    float uPaper = clamp(max(uAsh, uMarsh * 0.5), 0.0, 1.0);
     float h1 = hatchStroke(fragCss, -30.0, 6.0, 1.0, 1.0) * smoothstep(0.45, 0.2, toneL) * 0.4 * uHatch;
     float edge = max(depthEdge, normalEdge * 0.95) * uEdge * mix(1.0, 0.4, clamp(dC / 340.0, 0.0, 1.0));
     float density = 1.0 - (1.0 - h1) * (1.0 - detailInk * 0.92 * uEdge) * (1.0 - clamp(edge, 0.0, 1.0));
-    density = mix(density, density * 0.35, fog);
-    col = mix(vec3(0.985, 0.978, 0.96), vec3(0.09, 0.085, 0.08), clamp(density, 0.0, 0.97));
+    density = mix(density, density * 0.35, fog * (1.0 - uPaper * 0.5));
+    vec3 linePaper = mix(vec3(0.985, 0.978, 0.96), mix(vec3(0.44, 0.39, 0.36), vec3(0.50, 0.56, 0.55), uMarsh * 0.5), uPaper);
+    col = mix(linePaper, vec3(0.09, 0.07, 0.06), clamp(density, 0.0, 0.97));
   }
 
   gl_FragColor = vec4(col, 1.0);
@@ -253,6 +265,8 @@ export class SketchRenderer {
       uHatch: { value: 0.85 },
       uEdge: { value: 1.0 },
       uWobble: { value: 0.18 },
+      uAsh: { value: 0.0 },
+      uMarsh: { value: 0.0 },
     };
 
     this.quadMat = new THREE.ShaderMaterial({
@@ -298,21 +312,27 @@ export class SketchRenderer {
 
     if (this.mode < 2.5) {
       const bg = scene.background;
-      scene.background = null;
-      scene.overrideMaterial = this.normalMat;
-      cam.layers.disable(2);
       const prevClear = new THREE.Color();
       r.getClearColor(prevClear);
       const prevAlpha = r.getClearAlpha();
-      r.setClearColor(this.clearNormal, 1);
-      r.setRenderTarget(this.rtNormal);
-      r.clear();
-      r.render(scene, cam);
-
-      r.setClearColor(prevClear, prevAlpha);
-      scene.overrideMaterial = null;
-      scene.background = bg;
-      cam.layers.enable(2);
+      const prevShadowAuto = r.shadowMap.autoUpdate;
+      try {
+        // Normal override pass is unlit: never render shadow maps a second time per frame.
+        r.shadowMap.autoUpdate = false;
+        scene.background = null;
+        scene.overrideMaterial = this.normalMat;
+        cam.layers.disable(2);
+        r.setClearColor(this.clearNormal, 1);
+        r.setRenderTarget(this.rtNormal);
+        r.clear();
+        r.render(scene, cam);
+      } finally {
+        r.shadowMap.autoUpdate = prevShadowAuto;
+        r.setClearColor(prevClear, prevAlpha);
+        scene.overrideMaterial = null;
+        scene.background = bg;
+        cam.layers.enable(2);
+      }
     }
 
     r.setRenderTarget(null);

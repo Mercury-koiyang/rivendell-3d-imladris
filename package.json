@@ -1,7 +1,7 @@
 {
   "name": "rivendell-sketch-world",
   "version": "1.0.0",
-  "description": "Rivendell 3D pencil-sketch world with third-person Aragorn",
+  "description": "Coloured-pencil 3D world of Rivendell and Mordor with third-person Aragorn, bird's-eye vistas, rune lore cards and orc skirmishes",
   "main": "index.js",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",

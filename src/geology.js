@@ -319,7 +319,7 @@ function pointAabbDist2D(x, z, minX, maxX, minZ, maxZ) {
   return Math.hypot(Math.max(minX - x, 0, x - maxX), Math.max(minZ - z, 0, z - maxZ));
 }
 
-export function buildGeology(scene, M, physics, clearOfBuildings = null) {
+export function buildGeology(scene, M, physics, clearOfBuildings = null, extraClear = null) {
   const random = seededRandom(918273);
   const group = new THREE.Group();
   group.name = 'Geological cliff and talus detail';
@@ -513,6 +513,7 @@ export function buildGeology(scene, M, physics, clearOfBuildings = null) {
   const recordsByKind = new Map([['cliff', []], ['buttress', []], ['ledge', []], ['slab', []], ['talus', []], ['wetRock', []], ['plantPocket', []]]);
 
   function tryRock(kind, x, z, dims, ry, tiltX = 0, tiltZ = 0, opts = {}) {
+    if (extraClear && !extraClear(x, z)) return null;
     const gi = Math.floor(random() * protos[kind].length);
     const g = protos[kind][gi];
     if (!g.boundingBox) g.computeBoundingBox();
@@ -587,6 +588,9 @@ export function buildGeology(scene, M, physics, clearOfBuildings = null) {
       }
 
       const clearMargin = kind === 'ledge' ? footR * 0.6 + 2.0 : footR * 0.85 + 2.2;
+      if (extraClear) {
+        if (!extraClear(cx, cz) || !extraClear(minX, minZ) || !extraClear(maxX, minZ) || !extraClear(minX, maxZ) || !extraClear(maxX, maxZ)) return null;
+      }
       if (clearOfBuildings && !clearOfBuildings(cx, cz, clearMargin)) return null;
       if (!clearOfBuildings && spurSDF(cx, cz) < footR + 8) return null;
       if (distanceToPath(cx, cz) < footR + 5.5) return null;
@@ -838,6 +842,7 @@ export function buildGeology(scene, M, physics, clearOfBuildings = null) {
       const ox = (random() - 0.5) * lr.sx * 0.08, oz = (random() - 0.5) * lr.sz * 0.08;
       const w = 1.3 + random() * 2.2, h = 0.6 + random() * 1.1;
       const x = lr.cx + ox, z = lr.cz + oz;
+      if (extraClear && !extraClear(x, z)) continue;
       recordsByKind.get('plantPocket').push({ pocket: true, px: x, py: lr.topY - 0.2, pz: z, sx: w, sy: h, sz: w * (0.8 + random() * 0.3), rx: 0, ry: random() * 6.28, rz: 0, gi: Math.floor(random() * protos.plantPocket.length), shade: 0.8 + random() * 0.35 });
     }
   }
@@ -848,6 +853,7 @@ export function buildGeology(scene, M, physics, clearOfBuildings = null) {
     const ang = random() * 6.28, dist = a.sx * 0.5 + random() * 8;
     const x = a.cx + Math.cos(ang) * dist, z = a.cz + Math.sin(ang) * dist;
     if (!waterClear(x, z, 1, 2) || distanceToPath(x, z) < 4) continue;
+    if (extraClear && !extraClear(x, z)) continue;
     if (clearOfBuildings && !clearOfBuildings(x, z, 2.5)) continue;
     const y = physics.heightAt(x, z);
     const w = 1.0 + random() * 1.8, h = 0.5 + random() * 0.8;
@@ -919,6 +925,7 @@ export function buildGeology(scene, M, physics, clearOfBuildings = null) {
       minGT = Math.min(minGT, gh); maxGT = Math.max(maxGT, gh);
     }
     if (maxAbove > 3.0) { if (y1 <= minGT + 0.3) return false; } else if (y1 <= minGT + 0.35 || y0 >= maxGT + maxAbove) return false;
+    if (extraClear && !extraClear(wx, wz)) return false;
     if (clearOfBuildings && !clearOfBuildings(wx, wz, 0.4)) return false;
     if (hitsBoxes(wx, wz, y0 + 0.2, y1 - 0.2, Math.min(w, d) * 0.45)) return false;
     if (overlapsPlatforms(wx - w * 0.5, wx + w * 0.5, y0, y1, wz - d * 0.5, wz + d * 0.5)) return false;

@@ -4,6 +4,7 @@ import {
   WATER_Y, RAVINE_WATER_Y, FORD_CENTER, FORD_Y,
   WATER_GRAPH, waterSurfaceAt, sampleWatercourse, streamChannelSpan,
 } from './watercourses.js';
+import { mordorPlayableClamp } from './mordor-geo.js';
 
 export {
   riverCenterZ, riverHalfWidth, riverWaterY, ravineWaterY,
@@ -44,7 +45,7 @@ function smooth01(x) {
 
 export const PAL_Y = 8.0;
 export const PLAYABLE_RADIUS = 520;
-export const TERRAIN_RADIUS = 1600;
+export const TERRAIN_RADIUS = 2400;
 
 // Narrow local rock shelf for the lower lattice pavilion and its stair bed. It stays clear of the Bruinen
 // channel and all watercourse carving spans (shared graph and deep-gorge topology are unchanged).
@@ -313,8 +314,22 @@ function applyLowerPavilionShelf(x, z, h) {
   return h;
 }
 
+function outerRangeEnvelope(x, z, h) {
+  const r = Math.hypot(x, z + 15);
+  if (r <= 950) return h;
+  const farBlend = smooth01((r - 950) / 380);
+  const massif = fbm(x * 0.0016 + 13.7, z * 0.0016 - 4.2, 5);
+  const ridge = 1 - Math.abs(fbm(x * 0.0034 - 7.1, z * 0.0034 + 9.3, 4) * 2 - 1);
+  const crag = fbm(x * 0.011, z * 0.011, 3);
+  const hRange = 115 + 490 * Math.pow(massif, 1.25) + 185 * ridge * smooth01((massif - 0.3) / 0.5) + 50 * (crag - 0.5);
+  const hOut = lerp(h, hRange, farBlend);
+  const fadeOut = 1 - smooth01((r - 1750) / 630);
+  const footH = 30 + 38 * fbm(x * 0.004 + 5.1, z * 0.004 - 2.7, 3);
+  return lerp(footH, hOut, fadeOut);
+}
+
 function rawTerrainHeight(x, z) {
-  return applyLowerPavilionShelf(x, z, carveCanyons(x, z, baseLand(x, z)));
+  return applyLowerPavilionShelf(x, z, outerRangeEnvelope(x, z, carveCanyons(x, z, baseLand(x, z))));
 }
 
 // Precomputed bounds for fast water graph bed and pool carving (streams + pools only, never falls).
@@ -490,6 +505,12 @@ export class PhysicsWorld {
     this.rockCell = 14;
     this._rockQueryStamp = 0;
     this._rockNear = [];
+    this.boxGrid = new Map();
+    this.cylGrid = new Map();
+    this.platGrid = new Map();
+    this._hashCell = 14;
+    this._nextId = 1;
+    this._queryStamp = 1;
     this.groundSampler = null;
   }
 
@@ -501,20 +522,92 @@ export class PhysicsWorld {
     return this.groundSampler ? this.groundSampler(x, z) : terrainHeight(x, z);
   }
 
+  _insertFootprint(grid, entry, minX, minZ, maxX, maxZ) {
+    const cs = this._hashCell;
+    const cells = [];
+    for (let gx = Math.floor(minX / cs); gx <= Math.floor(maxX / cs); gx++) {
+      for (let gz = Math.floor(minZ / cs); gz <= Math.floor(maxZ / cs); gz++) {
+        const k = (gx + 32768) * 65536 + (gz + 32768);
+        let arr = grid.get(k);
+        if (!arr) { arr = []; grid.set(k, arr); }
+        arr.push(entry);
+        cells.push(k);
+      }
+    }
+    entry._cells = cells;
+  }
+
+  _queryGrid(grid, minX, minZ, maxX, maxZ) {
+    const cs = this._hashCell;
+    const stamp = ++this._queryStamp;
+    const out = [];
+    const gx0 = Math.floor(minX / cs), gx1 = Math.floor(maxX / cs);
+    const gz0 = Math.floor(minZ / cs), gz1 = Math.floor(maxZ / cs);
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let gz = gz0; gz <= gz1; gz++) {
+        const arr = grid.get((gx + 32768) * 65536 + (gz + 32768));
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) {
+          const e = arr[i];
+          if (e._qStamp === stamp) continue;
+          e._qStamp = stamp;
+          out.push(e);
+        }
+      }
+    }
+    out.sort((a, b) => a._id - b._id);
+    return out;
+  }
+
+  _indexBox(box) {
+    const ex = box.hw * Math.abs(box.c) + box.hd * Math.abs(box.s) + 0.5;
+    const ez = box.hw * Math.abs(box.s) + box.hd * Math.abs(box.c) + 0.5;
+    this._insertFootprint(this.boxGrid, box, box.x - ex, box.z - ez, box.x + ex, box.z + ez);
+    box._indexedX = box.x;
+    box._indexedZ = box.z;
+    box._indexedRotY = box.rotY;
+    box._indexedHw = box.hw;
+    box._indexedHd = box.hd;
+  }
+
+  _indexPlatform(p) {
+    if (p.kind === 1) {
+      const r = p.r + 0.25;
+      this._insertFootprint(this.platGrid, p, p.x - r, p.z - r, p.x + r, p.z + r);
+    } else {
+      const ex = p.hw * Math.abs(p.c) + p.hd * Math.abs(p.s) + 0.25;
+      const ez = p.hw * Math.abs(p.s) + p.hd * Math.abs(p.c) + 0.25;
+      this._insertFootprint(this.platGrid, p, p.x - ex, p.z - ez, p.x + ex, p.z + ez);
+    }
+  }
+
   addPlatformRect(x, y, z, w, d, rotY = 0) {
-    this.platforms.push({ kind: 0, x, z, y, hw: w / 2, hd: d / 2, rotY, c: Math.cos(rotY), s: Math.sin(rotY) });
+    const p = { kind: 0, x, z, y, hw: w / 2, hd: d / 2, rotY, c: Math.cos(rotY), s: Math.sin(rotY), _id: this._nextId++ };
+    this.platforms.push(p);
+    this._indexPlatform(p);
+    return p;
   }
 
   addPlatformCircle(x, y, z, r) {
-    this.platforms.push({ kind: 1, x, z, y, r, rotY: 0, c: 1, s: 0 });
+    const p = { kind: 1, x, z, y, r, rotY: 0, c: 1, s: 0, _id: this._nextId++ };
+    this.platforms.push(p);
+    this._indexPlatform(p);
+    return p;
   }
 
   addRamp(x, z, w, len, y0, y1, rotY = 0) {
-    this.platforms.push({ kind: 2, x, z, y: 0, hw: w / 2, hd: len / 2, y0, y1, rotY, c: Math.cos(rotY), s: Math.sin(rotY) });
+    const p = { kind: 2, x, z, y: 0, hw: w / 2, hd: len / 2, y0, y1, rotY, c: Math.cos(rotY), s: Math.sin(rotY), _id: this._nextId++ };
+    this.platforms.push(p);
+    this._indexPlatform(p);
+    return p;
   }
 
   addCylinder(x, z, r, y0, y1) {
-    this.cylinders.push({ x, z, r, y0, y1 });
+    const c = { x, z, r, y0, y1, _id: this._nextId++ };
+    this.cylinders.push(c);
+    const rr = r + 0.5;
+    this._insertFootprint(this.cylGrid, c, x - rr, z - rr, x + rr, z + rr);
+    return c;
   }
 
   // Additive fitted rock OBB collider stored in dedicated spatial-hashed array so existing
@@ -535,7 +628,28 @@ export class PhysicsWorld {
   }
 
   addBox(x, y0, z, w, h, d, rotY = 0) {
-    this.boxes.push({ x, z, hw: w / 2, hd: d / 2, y0, y1: y0 + h, rotY, c: Math.cos(rotY), s: Math.sin(rotY) });
+    const b = { x, z, hw: w / 2, hd: d / 2, y0, y1: y0 + h, rotY, c: Math.cos(rotY), s: Math.sin(rotY), _id: this._nextId++ };
+    this.boxes.push(b);
+    this._indexBox(b);
+    return b;
+  }
+
+  updateBox(box) {
+    if (box._indexedX === box.x && box._indexedZ === box.z && box._indexedRotY === box.rotY
+      && box._indexedHw === box.hw && box._indexedHd === box.hd) return box;
+    if (box._cells) {
+      for (const k of box._cells) {
+        const arr = this.boxGrid.get(k);
+        if (!arr) continue;
+        const idx = arr.indexOf(box);
+        if (idx !== -1) arr.splice(idx, 1);
+        if (arr.length === 0) this.boxGrid.delete(k);
+      }
+    }
+    box.c = Math.cos(box.rotY);
+    box.s = Math.sin(box.rotY);
+    this._indexBox(box);
+    return box;
   }
 
   platformTop(p, lx, lz) {
@@ -546,8 +660,9 @@ export class PhysicsWorld {
   supportAt(x, z, refY, stepUp = 0.65) {
     let best = this.heightAt(x, z);
     const limit = refY + stepUp;
-    for (let i = 0; i < this.platforms.length; i++) {
-      const p = this.platforms[i];
+    const candidates = this._queryGrid(this.platGrid, x - 0.5, z - 0.5, x + 0.5, z + 0.5);
+    for (let i = 0; i < candidates.length; i++) {
+      const p = candidates[i];
       const dx = x - p.x, dz = z - p.z;
       if (p.kind === 1) {
         if (dx * dx + dz * dz > (p.r + 0.08) * (p.r + 0.08)) continue;
@@ -568,8 +683,11 @@ export class PhysicsWorld {
     const yHigh = pos.y + height;
 
     for (let iter = 0; iter < 3; iter++) {
-      for (let i = 0; i < this.cylinders.length; i++) {
-        const c = this.cylinders[i];
+      const qMinX = pos.x - radius - 3, qMinZ = pos.z - radius - 3;
+      const qMaxX = pos.x + radius + 3, qMaxZ = pos.z + radius + 3;
+      const cylCandidates = this._queryGrid(this.cylGrid, qMinX, qMinZ, qMaxX, qMaxZ);
+      for (let i = 0; i < cylCandidates.length; i++) {
+        const c = cylCandidates[i];
         if (c.y1 <= yLow || c.y0 >= yHigh) continue;
         const dx = pos.x - c.x, dz = pos.z - c.z;
         const rSum = c.r + radius;
@@ -584,8 +702,9 @@ export class PhysicsWorld {
         }
       }
 
-      for (let i = 0; i < this.boxes.length; i++) {
-        const b = this.boxes[i];
+      const boxCandidates = this._queryGrid(this.boxGrid, qMinX, qMinZ, qMaxX, qMaxZ);
+      for (let i = 0; i < boxCandidates.length; i++) {
+        const b = boxCandidates[i];
         if (b.y1 <= yLow || b.y0 >= yHigh) continue;
         const dx = pos.x - b.x, dz = pos.z - b.z;
         const br = b.hw + b.hd + radius + 0.5;
@@ -604,12 +723,7 @@ export class PhysicsWorld {
         }
       }
 
-      const bx = pos.x, bz = pos.z + 15;
-      const bd = Math.hypot(bx, bz);
-      if (bd > PLAYABLE_RADIUS) {
-        pos.x = (bx / bd) * PLAYABLE_RADIUS;
-        pos.z = (bz / bd) * PLAYABLE_RADIUS - 15;
-      }
+      mordorPlayableClamp(pos);
     }
 
     if (this.rockBoxes.length) this.resolveRockBoxes(pos, radius, height);
@@ -685,8 +799,7 @@ export class PhysicsWorld {
       }
     }
     if (bestT < Infinity) { pos.x = bestX; pos.z = bestZ; }
-    const rx = pos.x, rz = pos.z + 15, rd = Math.sqrt(rx * rx + rz * rz);
-    if (rd > PLAYABLE_RADIUS) { pos.x = (rx / rd) * PLAYABLE_RADIUS; pos.z = (rz / rd) * PLAYABLE_RADIUS - 15; }
+    mordorPlayableClamp(pos);
   }
 
   rockCapsuleFree(x, y, z, radius, height) {
@@ -712,8 +825,9 @@ export class PhysicsWorld {
 
   pointBlocked(x, y, z, pad = 0.25) {
     if (y < this.heightAt(x, z) + pad) return true;
-    for (let i = 0; i < this.boxes.length; i++) {
-      const b = this.boxes[i];
+    const candidates = this._queryGrid(this.boxGrid, x - pad - 1, z - pad - 1, x + pad + 1, z + pad + 1);
+    for (let i = 0; i < candidates.length; i++) {
+      const b = candidates[i];
       if (y < b.y0 || y > b.y1) continue;
       if (b.hw < 0.4 || b.hd < 0.4) continue;
       const dx = x - b.x, dz = z - b.z;
@@ -728,23 +842,40 @@ export class PhysicsWorld {
   // Camera-only blocking adds spatially hashed rockBoxes without changing pointBlocked's legacy contract.
   cameraPointBlocked(x, y, z, pad = 0.25) {
     if (this.pointBlocked(x, y, z, pad)) return true;
-    if (!this.rockBoxes.length) return false;
-    const cs = this.rockCell;
-    const gx0 = Math.floor(x / cs) - 1, gx1 = Math.floor(x / cs) + 1;
-    const gz0 = Math.floor(z / cs) - 1, gz1 = Math.floor(z / cs) + 1;
-    for (let gx = gx0; gx <= gx1; gx++) {
-      for (let gz = gz0; gz <= gz1; gz++) {
-        const arr = this.rockGrid.get((gx + 32768) * 65536 + (gz + 32768));
-        if (!arr) continue;
-        for (let i = 0; i < arr.length; i++) {
-          const b = arr[i];
-          if (y < b.y0 || y > b.y1) continue;
-          const dx = x - b.x, dz = z - b.z;
-          if (Math.abs(dx) > b.hw + b.hd + pad || Math.abs(dz) > b.hw + b.hd + pad) continue;
-          const lx = dx * b.c - dz * b.s, lz = dx * b.s + dz * b.c;
-          if (Math.abs(lx) < b.hw + pad && Math.abs(lz) < b.hd + pad) return true;
+    if (this.rockBoxes.length) {
+      const cs = this.rockCell;
+      const gx0 = Math.floor(x / cs) - 1, gx1 = Math.floor(x / cs) + 1;
+      const gz0 = Math.floor(z / cs) - 1, gz1 = Math.floor(z / cs) + 1;
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (let gz = gz0; gz <= gz1; gz++) {
+          const arr = this.rockGrid.get((gx + 32768) * 65536 + (gz + 32768));
+          if (!arr) continue;
+          for (let i = 0; i < arr.length; i++) {
+            const b = arr[i];
+            if (y < b.y0 || y > b.y1) continue;
+            const dx = x - b.x, dz = z - b.z;
+            if (Math.abs(dx) > b.hw + b.hd + pad || Math.abs(dz) > b.hw + b.hd + pad) continue;
+            const lx = dx * b.c - dz * b.s, lz = dx * b.s + dz * b.c;
+            if (Math.abs(lx) < b.hw + pad && Math.abs(lz) < b.hd + pad) return true;
+          }
         }
       }
+    }
+    const boxCandidates = this._queryGrid(this.boxGrid, x - pad - 2, z - pad - 2, x + pad + 2, z + pad + 2);
+    for (let i = 0; i < boxCandidates.length; i++) {
+      const b = boxCandidates[i];
+      if (y < b.y0 || y > b.y1) continue;
+      const dx = x - b.x, dz = z - b.z;
+      if (Math.abs(dx) > b.hw + b.hd + pad || Math.abs(dz) > b.hw + b.hd + pad) continue;
+      const lx = dx * b.c - dz * b.s, lz = dx * b.s + dz * b.c;
+      if (Math.abs(lx) < b.hw + pad && Math.abs(lz) < b.hd + pad) return true;
+    }
+    const cylCandidates = this._queryGrid(this.cylGrid, x - pad - 1, z - pad - 1, x + pad + 1, z + pad + 1);
+    for (let i = 0; i < cylCandidates.length; i++) {
+      const c = cylCandidates[i];
+      if (y < c.y0 || y > c.y1) continue;
+      const dx = x - c.x, dz = z - c.z;
+      if (dx * dx + dz * dz < (c.r + pad) * (c.r + pad)) return true;
     }
     return false;
   }

@@ -713,8 +713,18 @@ export function buildWaterNetwork(scene, graph = WATER_GRAPH) {
     confluenceCount: confluenceMeshes.length,
   };
 
+  const fogMats = materials.filter(m => m.uniforms && m.uniforms.uFogColor);
   const update = (t, playerPos) => {
     for (const m of materials) m.uniforms.uTime.value = t;
+    const fog = scene.fog;
+    if (fog) {
+      for (let i = 0; i < fogMats.length; i++) {
+        const u = fogMats[i].uniforms;
+        u.uFogColor.value.copy(fog.color);
+        if (u.uFogNear && fog.near !== undefined) u.uFogNear.value = fog.near;
+        if (u.uFogFar && fog.far !== undefined) u.uFogFar.value = fog.far;
+      }
+    }
     for (const m of mistItems) {
       const drift = t * m.speed + m.phase;
       m.sp.position.x = m.baseX + Math.sin(t * 0.21 + m.phase) * 1.1;

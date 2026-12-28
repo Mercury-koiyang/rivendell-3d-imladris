@@ -5,6 +5,7 @@ import { buildWaterNetwork } from './water.js';
 import { boxGeo } from './textures.js';
 import { buildGeology, applyRockTriplanar } from './geology.js';
 import { populateForest as populateForestDetail } from './forest.js';
+import { MORDOR_RECT, mordorDomainAt, trailClearanceAt } from './mordor-geo.js';
 
 // Values chosen on supported rock benches for the deep-gorge terrain (elevations in metres).
 export const LANDMARKS = {
@@ -78,7 +79,7 @@ function buildTerrainSkirt(scene, M, physics, axes) {
   for (let i = 0; i < edge.length - 1; i++) {
     const [x0,z0] = edge[i], [x1,z1] = edge[i+1];
     const y0 = physics.heightAt(x0,z0), y1 = physics.heightAt(x1,z1), k = positions.length / 3;
-    positions.push(x0,y0,z0, x1,y1,z1, x0,-70,z0, x1,-70,z1);
+    positions.push(x0,y0,z0, x1,y1,z1, x0,-140,z0, x1,-140,z1);
     uv.push(i*0.1,0, i*0.1,1, i*0.1,4, i*0.1,5);
     indices.push(k,k+1,k+2, k+1,k+3,k+2, k+2,k+1,k, k+2,k+3,k+1);
   }
@@ -92,22 +93,35 @@ function buildTerrainSkirt(scene, M, physics, axes) {
 
 function buildTerrain(scene, M, physics) {
   const axes = terrainAxes(), n = axes.length;
+  const ix0 = axes.indexOf(MORDOR_RECT.x0), ix1 = axes.indexOf(MORDOR_RECT.x1);
+  const iz0 = axes.indexOf(MORDOR_RECT.z0), iz1 = axes.indexOf(MORDOR_RECT.z1);
+  if (ix0 < 0 || ix1 < 0 || iz0 < 0 || iz1 < 0 || ix0 >= ix1 || iz0 >= iz1) {
+    throw new Error('MORDOR_RECT bounds missing from legacy terrain axes');
+  }
   const positions = new Float32Array(n * n * 3), colors = new Float32Array(n * n * 3), uv = new Float32Array(n * n * 2);
   const heights = new Float32Array(n * n);
   const indices = [];
   const grass = new THREE.Color(0x81965d), meadow = new THREE.Color(0xb3a675);
   const rock = new THREE.Color(0x89938c), slate = new THREE.Color(0x849eaa), snow = new THREE.Color(0xdce6e1);
   const color = new THREE.Color();
-  let k = 0;
   for (let iz = 0; iz < n; iz++) {
     const z = axes[iz];
     for (let ix = 0; ix < n; ix++) {
-      const x = axes[ix], y = terrainHeight(x, z);
+      const k = iz * n + ix, x = axes[ix], y = terrainHeight(x, z);
       heights[k] = y;
       positions[k * 3] = x; positions[k * 3 + 1] = y; positions[k * 3 + 2] = z;
       uv[k * 2] = x / 8; uv[k * 2 + 1] = z / 8;
-      const sx = (terrainHeight(x + 0.7, z) - terrainHeight(x - 0.7, z)) / 1.4;
-      const sz = (terrainHeight(x, z + 0.7) - terrainHeight(x, z - 0.7)) / 1.4;
+    }
+  }
+  for (let iz = 0; iz < n; iz++) {
+    const z = axes[iz];
+    const izPrev = Math.max(0, iz - 1), izNext = Math.min(n - 1, iz + 1);
+    const dz = Math.max(1e-6, axes[izNext] - axes[izPrev]);
+    for (let ix = 0; ix < n; ix++) {
+      const k = iz * n + ix, x = axes[ix], y = heights[k];
+      const ixPrev = Math.max(0, ix - 1), ixNext = Math.min(n - 1, ix + 1);
+      const sx = (heights[iz * n + ixNext] - heights[iz * n + ixPrev]) / Math.max(1e-6, axes[ixNext] - axes[ixPrev]);
+      const sz = (heights[izNext * n + ix] - heights[izPrev * n + ix]) / dz;
       const slope = Math.hypot(sx, sz);
       color.copy(grass).lerp(meadow, noise2(x * 0.033, z * 0.033) * 0.58);
       color.lerp(rock, smooth(slope, 0.35, 1.8));
@@ -120,10 +134,12 @@ function buildTerrain(scene, M, physics) {
       color.multiplyScalar(0.86 + noise2(x * 0.18, z * 0.18) * 0.28);
       color.toArray(colors, k * 3);
       if (ix < n - 1 && iz < n - 1) {
-        const a = k, b = k + 1, c = k + n, d = c + 1;
-        indices.push(a, c, b, b, c, d);
+        const inMordorRect = ix >= ix0 && ix < ix1 && iz >= iz0 && iz < iz1;
+        if (!inMordorRect) {
+          const a = k, b = k + 1, c = k + n, d = c + 1;
+          indices.push(a, c, b, b, c, d);
+        }
       }
-      k++;
     }
   }
   const g = new THREE.BufferGeometry();
@@ -134,14 +150,81 @@ function buildTerrain(scene, M, physics) {
   if (M.cliffRock?.map) M.ground.map = M.cliffRock.map;
   applyRockTriplanar(M.ground, { scale: 0.068 });
   const mesh = new THREE.Mesh(g, M.ground);
-  mesh.name = 'Continuous valley terrain · 1600m';
+  mesh.name = 'Continuous valley and Mordor terrain';
   mesh.receiveShadow = true;
   scene.add(mesh);
-  const sampler = terrainGridSampler(axes, heights);
-  physics.setTerrainSampler(sampler);
-  mesh.userData.heightAt = sampler;
+  const legacySampler = terrainGridSampler(axes, heights);
+  let mordorSampler = null;
+  const combinedSampler = (x, z) => {
+    if (mordorSampler && x >= MORDOR_RECT.x0 && x <= MORDOR_RECT.x1 && z >= MORDOR_RECT.z0 && z <= MORDOR_RECT.z1) {
+      const y = mordorSampler(x, z);
+      if (Number.isFinite(y)) return y;
+    }
+    return legacySampler(x, z);
+  };
+  physics.setTerrainSampler(combinedSampler);
+  mesh.userData.heightAt = combinedSampler;
   buildTerrainSkirt(scene, M, physics, axes);
-  return positions.length / 3;
+  return {
+    count: positions.length / 3,
+    legacySampler,
+    axes,
+    setMordorSampler(fn) { mordorSampler = fn || null; },
+  };
+}
+
+function buildOuterApron(scene, axes) {
+  const R = TERRAIN_RADIUS, R_OUT = 6800, cx0 = 0, cz0 = -15;
+  const inner = [];
+  for (let i = 0; i < axes.length - 1; i++) inner.push([axes[i], -R]);
+  for (let i = 0; i < axes.length - 1; i++) inner.push([R, axes[i]]);
+  for (let i = axes.length - 1; i > 0; i--) inner.push([axes[i], R]);
+  for (let i = axes.length - 1; i > 0; i--) inner.push([-R, axes[i]]);
+  const n = inner.length, rings = 8;
+  const positions = new Float32Array(n * rings * 3), colors = new Float32Array(n * rings * 3), uvs = new Float32Array(n * rings * 2);
+  const indices = [];
+  const innerCol = new THREE.Color(0x8f9878), slateCol = new THREE.Color(0x667478), ashCol = new THREE.Color(0x5c4a44);
+  const c = new THREE.Color(), cOuter = new THREE.Color();
+  for (let i = 0; i < n; i++) {
+    const [px, pz] = inner[i];
+    const y0 = terrainHeight(px, pz);
+    const dx = px - cx0, dz = pz - cz0, dl = Math.hypot(dx, dz) || 1;
+    const ux = dx / dl, uz = dz / dl;
+    const ox = ux * R_OUT, oz = cz0 + uz * R_OUT;
+    const ashMix = smooth(ux * uz, 0.04, 0.25) * smooth(Math.min(ux, uz), 0.1, 0.45);
+    cOuter.copy(slateCol).lerp(ashCol, ashMix);
+    for (let r = 0; r < rings; r++) {
+      const t = r / (rings - 1);
+      const x = lerp(px, ox, t), z = lerp(pz, oz, t);
+      const noiseAmp = (fbm(ox * 0.003, oz * 0.003) - 0.5) * 12 * t * (1 - t);
+      const y = lerp(y0, -38, smooth01(t)) - 4 * t + noiseAmp;
+      const k = r * n + i;
+      positions[k * 3] = x; positions[k * 3 + 1] = y; positions[k * 3 + 2] = z;
+      uvs[k * 2] = x / 120; uvs[k * 2 + 1] = z / 120;
+      c.copy(innerCol).lerp(cOuter, smooth01(t * 1.2));
+      c.multiplyScalar(0.92 + (fbm(x * 0.002, z * 0.002, 2) - 0.5) * 0.24);
+      c.toArray(colors, k * 3);
+    }
+  }
+  for (let r = 0; r < rings - 1; r++) {
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const a = r * n + i, b = r * n + j, d = (r + 1) * n + i, e = (r + 1) * n + j;
+      indices.push(a, b, d, b, e, d);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  g.setIndex(indices); g.computeVertexNormals(); g.computeBoundingSphere();
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide });
+  const mesh = new THREE.Mesh(g, m);
+  mesh.name = 'Outer valley and Mordor horizon apron';
+  mesh.receiveShadow = false;
+  mesh.castShadow = false;
+  scene.add(mesh);
+  return mesh;
 }
 
 // Seamless angular distance wrapped to [-PI, PI].
@@ -194,13 +277,14 @@ function buildMountainRidge(scene, T, { name, layerIndex, radius, height, footY,
       const x = ca * r, z = sa * r - 15;
       // Shared valley opening follows the real Bruinen meander and river grade so pass ribbons never
       // bridge over the canyon as concentric flat benches or leave open-bottom gaps below skirts.
-      const rz = riverCenterZ(x), hw = riverHalfWidth(x);
+      const rxSafe = Math.max(x, -600), rz = riverCenterZ(x), hw = riverHalfWidth(rxSafe);
       const dRiver = Math.abs(z - rz);
       const openWeight = smooth01((-x - 200) / 350) * (1 - smooth01((dRiver - (hw + 22)) / 175));
       const crossT = clamp((dRiver - (hw + 14)) / 150, 0, 1);
       const crossRise = smooth01(crossT) * 55;
       const undulation = (noise2(x * 0.008 + seed * 0.13, z * 0.008 - seed * 0.07) - 0.5) * 18 * smooth01(dRiver / 40);
-      const valleyFloorY = riverWaterY(x) - 6 + crossRise + undulation;
+      const safeRiverY = Math.max(riverWaterY(rxSafe), -110);
+      const valleyFloorY = safeRiverY - 6 + crossRise + undulation;
       let y = lerp(footY + height * Math.max(0, rowFrac), valleyFloorY, openWeight);
       if (row === 0 || row === rows - 1) y -= 25;
       positions.push(x, y, z);
@@ -239,6 +323,11 @@ function makeSky(scene) {
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
+    uniforms: {
+      uAsh: { value: 0 },
+      uMarsh: { value: 0 },
+      uTime: { value: 0 },
+    },
     vertexShader: /* glsl */`
       varying vec3 vDirection;
       void main() {
@@ -249,6 +338,9 @@ function makeSky(scene) {
     fragmentShader: /* glsl */`
       precision highp float;
       varying vec3 vDirection;
+      uniform float uAsh;
+      uniform float uMarsh;
+      uniform float uTime;
       void main() {
         vec3 d = normalize(vDirection);
         float h = smoothstep(-0.18, 0.7, d.y);
@@ -260,11 +352,32 @@ function makeSky(scene) {
         c += vec3(0.40, 0.31, 0.16) * pow(sun, 260.0);
         float wisp = sin(d.x * 35.0 + sin(d.z * 12.0)) * sin(d.z * 26.0);
         c += vec3(0.035, 0.034, 0.027) * smoothstep(0.4, 0.9, wisp) * smoothstep(0.0, 0.35, d.y);
+
+        float hor = 1.0 - smoothstep(-0.12, 0.32, d.y);
+        float zen = smoothstep(0.22, 0.62, d.y);
+        // Blood-red volcanic horizon under a churning charcoal-black ash storm sky (classic film Mordor contrast).
+        vec3 cAsh = mix(vec3(0.84, 0.19, 0.10), vec3(0.46, 0.13, 0.12), smoothstep(0.0, 0.24, d.y));
+        cAsh = mix(cAsh, vec3(0.14, 0.12, 0.15), zen);
+        cAsh = mix(cAsh, vec3(0.96, 0.30, 0.10), hor * 0.38);
+        vec2 p = d.xz / (abs(d.y) + 0.22);
+        float smoke = sin(p.x * 1.7 + uTime * 0.02) * cos(p.y * 1.3 - uTime * 0.015) * 0.5 + 0.5;
+        float smoke2 = sin(p.x * 3.9 - uTime * 0.028 + sin(p.y * 2.1)) * cos(p.y * 3.3 + uTime * 0.02) * 0.5 + 0.5;
+        float cloud = clamp(smoke * 0.62 + smoke2 * 0.38, 0.0, 1.0);
+        float darkCloud = mix(0.62, 1.28, cloud);
+        cAsh *= mix(1.0, darkCloud, smoothstep(-0.05, 0.3, d.y));
+        cAsh += vec3(0.24, 0.05, 0.01) * hor * (1.0 - cloud);
+        cAsh += vec3(0.45, 0.10, 0.02) * pow(max(dot(d, normalize(vec3(-0.45, 0.22, -0.85))), 0.0), 30.0);
+
+        vec3 cMarsh = mix(vec3(0.48, 0.58, 0.57), vec3(0.34, 0.46, 0.49), h);
+        cMarsh += vec3(0.06, 0.07, 0.06) * (1.0 - smoothstep(-0.1, 0.2, abs(d.y)));
+
+        c = mix(c, cMarsh, clamp(uMarsh, 0.0, 1.0));
+        c = mix(c, cAsh, clamp(uAsh, 0.0, 1.0));
         gl_FragColor = vec4(pow(max(c, vec3(0.0)), vec3(2.2)), 1.0);
       }
     `,
   });
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(4200, 40, 24), material);
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(12000, 48, 24), material);
   sky.name = 'Golden valley sky';
   sky.frustumCulled = false;
   scene.add(sky);
@@ -332,44 +445,56 @@ export function buildLandscape(scene, M, physics, graph = WATER_GRAPH) {
   const stats = {
     playableRadius: PLAYABLE_RADIUS,
     terrainRadius: TERRAIN_RADIUS,
+    mordorPlayableRadius: 820,
     areaRatio: (PLAYABLE_RADIUS / 160) ** 2,
     terrainVertices: 0,
     forestInstances: 0,
     pathEndpoints,
   };
-  stats.terrainVertices = buildTerrain(scene, M, physics);
+  const terrainInfo = buildTerrain(scene, M, physics);
+  stats.terrainVertices = terrainInfo.count;
+  const outerApron = buildOuterApron(scene, terrainInfo.axes);
   const outflow = graph.nodes.bruinen_outflow || WATER_GRAPH.nodes.bruinen_outflow;
   const openingAngle = Math.atan2(outflow.p[2] + 15, outflow.p[0]);
   const mountains = [
-    buildMountainRidge(scene, textures, { name: 'Near mountain crown', layerIndex: 0, radius: 1500, height: 700, footY: 72, seed: 19, distant: false, openingAngle }),
-    buildMountainRidge(scene, textures, { name: 'Mid Misty Ridge', layerIndex: 1, radius: 1980, height: 860, footY: 82, seed: 57, distant: true, openingAngle }),
-    buildMountainRidge(scene, textures, { name: 'Far Misty Mountains', layerIndex: 2, radius: 2500, height: 1060, footY: 92, seed: 91, distant: true, openingAngle }),
+    buildMountainRidge(scene, textures, { name: 'Near mountain crown', layerIndex: 0, radius: 3600, height: 1250, footY: -20, seed: 19, distant: false, openingAngle }),
+    buildMountainRidge(scene, textures, { name: 'Mid Misty Ridge', layerIndex: 1, radius: 4600, height: 1500, footY: -10, seed: 57, distant: true, openingAngle }),
+    buildMountainRidge(scene, textures, { name: 'Far Misty Mountains', layerIndex: 2, radius: 5800, height: 1850, footY: 0, seed: 91, distant: true, openingAngle }),
   ];
   const sky = makeSky(scene);
+  const skyUniforms = sky.material.uniforms;
   const water = buildWaterNetwork(scene, graph);
   buildPaths(scene, M, physics);
   let geologyResult = null, forestResult = null;
+  const extraClear = (x, z) => !mordorDomainAt(x, z) && trailClearanceAt(x, z).d > 9;
   const landscape = {
     stats,
     water,
     mountains,
+    outerApron,
     materials: M,
     geology: null,
     forest: null,
+    legacySampler: terrainInfo.legacySampler,
+    legacyAxes: terrainInfo.axes,
+    sky,
+    skyUniforms,
+    setMordorSampler(fn) { terrainInfo.setMordorSampler(fn); },
     populateForest(clearOfBuildings) {
       if (!geologyResult) {
-        geologyResult = buildGeology(scene, M, physics, clearOfBuildings);
+        geologyResult = buildGeology(scene, M, physics, clearOfBuildings, extraClear);
         landscape.geology = geologyResult;
         stats.geology = geologyResult.stats;
       }
       if (!forestResult) {
-        forestResult = populateForestDetail({ scene, T: textures, physics, clearOfBuildings, stats });
+        forestResult = populateForestDetail({ scene, T: textures, physics, clearOfBuildings, extraClear, stats });
         landscape.forest = forestResult;
       }
       return forestResult;
     },
     update(t, dt, playerPos, camera) {
       water.update(t, playerPos);
+      skyUniforms.uTime.value = t;
       if (camera) sky.position.copy(camera.position);
     },
   };

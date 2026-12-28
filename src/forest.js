@@ -176,7 +176,7 @@ function makeFernGeometry() {
   return g;
 }
 
-export function populateForest({ scene, T, physics, clearOfBuildings, stats }) {
+export function populateForest({ scene, T, physics, clearOfBuildings, extraClear = null, stats }) {
   const random = seededRandom(73129);
   const group = new THREE.Group();
   group.name = 'Rivendell forest detail';
@@ -334,6 +334,7 @@ export function populateForest({ scene, T, physics, clearOfBuildings, stats }) {
   const tmpColor = new THREE.Color();
 
   function addTree(x, z, opts = {}) {
+    if (extraClear && !extraClear(x, z)) return false;
     const r = Math.hypot(x, z + 15);
     if (r > 1485 || Math.abs(x) > 1490 || Math.abs(z) > 1490) return false;
     if (opts.fixedSpecies && opts.forceGrove !== true) {
@@ -598,6 +599,7 @@ export function populateForest({ scene, T, physics, clearOfBuildings, stats }) {
     const nearWater = wc && wc.kind !== 'fall' && wc.distance < wc.width * 0.5 + 16;
     if (dPath > 48 && r > 135 && !nearWater) continue;
     if (dPath < 3.0 || waterSurfaceAt(x, z) !== null) continue;
+    if (extraClear && !extraClear(x, z)) continue;
     if (clearOfBuildings && !clearOfBuildings(x, z, 1.2)) continue;
     const y = physics.heightAt(x, z);
     if (y > 120) continue;

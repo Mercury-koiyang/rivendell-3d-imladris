@@ -4,6 +4,10 @@ import { buildLandscape, LANDMARKS } from './landscape.js';
 import { addGreatBeech, addForgeRockwork, carvedTreeColumn } from './architecture-detail.js';
 import { buildElvenTower, TOWER_LEVELS } from './tower.js';
 import { BOOK_SPACES, buildBookInteriors } from './interiors.js';
+import { buildMordorTerrain } from './mordor-terrain.js';
+import { createMordorMaterials } from './mordor-materials.js';
+import { buildMordorOuterWorks } from './mordor-gate.js';
+import { buildMordorFortresses } from './mordor-fortresses.js';
 import {
   terrainHeight, riverCenterZ, riverHalfWidth, FORD_Y, PAL_Y,
   waterSurfaceAt, WATER_GRAPH, LOWER_PAVILION_SHELF,
@@ -440,7 +444,7 @@ for (const z of ZONES) {
   z.reconNote = z.reconNote || ZONE_RECON_NOTES[z.id] || 'Placement details reconstructed.';
 }
 
-export function buildWorld(scene, M, physics) {
+export function buildWorld(scene, M, physics, T = null) {
   let B = new StaticBatcher(scene);
   const footprints = [];
   const waterUniforms = [];
@@ -1294,6 +1298,25 @@ export function buildWorld(scene, M, physics) {
   // 1. EXPANDED TERRAIN, MOUNTAINS, RIVER & PATHS
   // =====================================================================
   const landscape = buildLandscape(scene, M, physics);
+  const mordorTex = T || {
+    rock: M.rock?.map, cliffRock: M.cliffRock?.map || M.rock?.map, pine: M.pine?.map, bark: M.bark?.map,
+    wood: M.wood?.map, stone: M.stone?.map,
+  };
+  const mordorTerrain = buildMordorTerrain(scene, M, mordorTex, physics, landscape.legacySampler, landscape.legacyAxes);
+  landscape.setMordorSampler(mordorTerrain.sampler);
+  landscape.mordorTerrain = mordorTerrain;
+  landscape.stats.mordorTerrain = mordorTerrain.stats;
+  const mordorMats = createMordorMaterials(mordorTex);
+  const mordorOuterWorks = buildMordorOuterWorks(scene, M, mordorTex, physics, mordorMats);
+  const mordorFortresses = buildMordorFortresses(scene, M, mordorTex, physics, mordorMats);
+  const mordorLightCandidates = [...(mordorOuterWorks.lights || []), ...(mordorFortresses.lights || [])];
+  const mordorLightPool = [];
+  for (let i = 0; i < 4; i++) {
+    const pl = new THREE.PointLight(0xff8433, 0, 60, 2);
+    pl.castShadow = false;
+    scene.add(pl);
+    mordorLightPool.push(pl);
+  }
 
   // =====================================================================
   // 2. SOUTH BRIDGE & SOUTH FOREST OVERLOOK
@@ -1309,14 +1332,16 @@ export function buildWorld(scene, M, physics) {
 
     // South overlook terrace (spawn area)
     terrace(0, 4.8, 51.5, 28, 13, 0.8);
-    celticRailing(-6, 57.8, 14, 57.8, 4.8);
+    // South-east trail gate gap x in [2,10] on the south rail opens the walk to the SE pass & Mordor.
+    celticRailing(-6, 57.8, 2, 57.8, 4.8);
+    celticRailing(10, 57.8, 14, 57.8, 4.8);
     lampPost(-7.0, 4.8, 57.6);
     celticRailing(14, 45.2, 14, 57.8, 4.8);
     celticRailing(-14, 45.2, -14, 57.8, 4.8);
     celticRailing(-14, 45.2, -4.2, 45.2, 4.8);
     celticRailing(4.2, 45.2, 14, 45.2, 4.8);
     bench(-9, 4.8, 55.8, Math.PI, 2.8);
-    bench(9, 4.8, 55.8, Math.PI, 2.8);
+    bench(12.4, 4.8, 49.0, Math.PI / 2, 2.4);
     lampPost(-12, 4.8, 55);
     lampPost(12, 4.8, 55);
 
@@ -2228,7 +2253,44 @@ export function buildWorld(scene, M, physics) {
   B.build();
 
   const dummy = new THREE.Object3D();
-  const update = (t, dt, playerPos, camera) => {
+  let mordorLightTimer = 0;
+  const activePoolTargets = [];
+  const update = (t, dt, playerPos, camera, state = null) => {
+    const bird = !!(state && state.birdMode);
+    mordorTerrain.update(t, dt, camera ? camera.position : playerPos);
+    mordorOuterWorks.update(t, dt, playerPos, bird, null);
+    mordorFortresses.update(t, dt, playerPos, bird);
+    mordorLightTimer -= dt;
+    if (mordorLightTimer <= 0) {
+      mordorLightTimer = 0.4;
+      const nearest = [];
+      for (const c of mordorLightCandidates) {
+        const dx = c.x - playerPos.x, dz = c.z - playerPos.z, dy = (c.y - playerPos.y) * 0.6;
+        const d2 = dx * dx + dz * dz + dy * dy;
+        if (nearest.length < 4) {
+          nearest.push({ c, d2 });
+          nearest.sort((a, b) => a.d2 - b.d2);
+        } else if (d2 < nearest[3].d2) {
+          nearest[3] = { c, d2 };
+          nearest.sort((a, b) => a.d2 - b.d2);
+        }
+      }
+      activePoolTargets.length = 0;
+      for (const n of nearest) activePoolTargets.push(n.c);
+      for (let i = 0; i < mordorLightPool.length; i++) {
+        const pl = mordorLightPool[i], c = activePoolTargets[i];
+        if (!c) { pl.intensity = 0; continue; }
+        pl.position.set(c.x, c.y, c.z);
+        pl.color.setHex(c.color || 0xff8433);
+        pl.distance = Math.max(55, (c.range || 46) * 1.4);
+        pl.userData.baseIntensity = (c.intensity ?? 16) * 3.2;
+      }
+    }
+    for (let i = 0; i < mordorLightPool.length; i++) {
+      const pl = mordorLightPool[i];
+      const base = pl.userData.baseIntensity || 0;
+      pl.intensity = base * (0.9 + 0.08 * Math.sin(t * 11.3 + i * 2.7) + 0.04 * Math.cos(t * 19.1 + i));
+    }
     for (const u of waterUniforms) {
       u.uTime.value = t;
       u.uPlayer.value.set(playerPos.x, playerPos.z);
@@ -2259,10 +2321,21 @@ export function buildWorld(scene, M, physics) {
   };
 
   const interactables = [
-    { id: 'ring', kind: 'ring', pos: new V3(4, PAL_Y + 1.2, -37), radius: 3.2 },
-    { id: 'narsil', kind: 'narsil', pos: new V3(14.5, 13.6, -17.5), radius: 3.2 },
-    { id: 'forge', kind: 'forge', pos: new V3(57.8, 3.4, -0.5), radius: 3.0 },
+    { id: 'ring', kind: 'ring', pos: new V3(4, PAL_Y + 1.2, -37), radius: 3.2, label: 'Inspect the One Ring · 查看魔戒' },
+    { id: 'narsil', kind: 'narsil', pos: new V3(14.5, 13.6, -17.5), radius: 3.2, label: 'Inspect the Shards of Narsil · 查看纳熙尔碎片' },
+    { id: 'forge', kind: 'forge', pos: new V3(57.8, 3.4, -0.5), radius: 3.0, label: 'Inspect the Elven Forge · 查看精灵锻造坊' },
+    ...(mordorOuterWorks.interactables || []),
+    ...(mordorFortresses.interactables || []),
   ];
 
-  return { update, clearOfBuildings, zones: ZONES, interactables, landscape, details };
+  return {
+    update, clearOfBuildings, zones: ZONES, interactables, landscape, details,
+    mordor: {
+      terrain: mordorTerrain,
+      outerWorks: mordorOuterWorks,
+      fortresses: mordorFortresses,
+      materials: mordorMats,
+      lightPool: mordorLightPool,
+    },
+  };
 }

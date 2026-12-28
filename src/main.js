@@ -14,10 +14,19 @@ import {
 } from './physics.js';
 import { streamChannelSpan, streamWaterY } from './watercourses.js';
 import { buildWorld, ZONES } from './world.js';
+import { MORDOR_ZONES, BIRD_PRESETS } from './mordor-zones.js';
+import {
+  MORDOR_RECT, MORANNON, BARAD_DUR, ORODRUIN, SAMMATH, MORDOR_CENTRE, nurnenLake,
+  TRAIL_ROUTES, SOUTH_MEADOW_APPROACH, MORDOR_LAVA_FLOWS, MORDOR_MARSH_POOLS,
+  mordorAtmosphere, mordorWaterAt, lavaAt, mordorDomainAt,
+} from './mordor-geo.js';
+import { CombatManager } from './combat.js';
 import { Aragorn } from './aragorn.js';
 import { RivendellAudio } from './audio.js';
 import { NPCManager } from './npcs.js';
 import { RuneReveal, tengwarHeaderSVG } from './runes.js';
+
+const ALL_ZONES = [...ZONES, ...MORDOR_ZONES];
 
 const app = document.getElementById('app');
 const loaderEl = document.getElementById('loader');
@@ -38,9 +47,9 @@ const canvas = renderer.domElement;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xf4e6c9);
-scene.fog = new THREE.Fog(0xb9c9c7, 260, 3400);
+scene.fog = new THREE.Fog(0xb9c9c7, 260, 4600);
 
-const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.2, 6000);
+const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.2, 16000);
 
 // Warm golden-hour sun + cool sky fill + soft green bounce (rich coloured pencil palette)
 const hemi = new THREE.HemisphereLight(0xfff5e0, 0x748d5e, 1.24);
@@ -69,7 +78,7 @@ const T = createTextures();
 for (const tex of Object.values(T)) tex.anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy());
 const M = createMaterials(T);
 const physics = new PhysicsWorld();
-const world = buildWorld(scene, M, physics);
+const world = buildWorld(scene, M, physics, T);
 const aragorn = new Aragorn(T, scene);
 const sketch = new SketchRenderer(renderer, scene, camera);
 sketch.mode = 0;
@@ -94,6 +103,86 @@ let birdYaw = Math.PI * 29 / 18, birdPitch = 0.10, birdDist = 164;
 const birdTarget = new THREE.Vector3(15, 44, 4);
 let exploreCamera = null, viewTransition = null;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let curAsh = 0, curMarsh = 0, curMorgul = 0, atmosphereSnap = true;
+let toastTimer = null, toastEl = null;
+
+function isAnyModalOpen() {
+  return !!document.querySelector('dialog[open]');
+}
+
+function showToast(text) {
+  if (!toastEl) {
+    toastEl = document.createElement('div');
+    toastEl.className = 'game-toast';
+    toastEl.setAttribute('role', 'status');
+    toastEl.style.cssText = 'position:fixed;bottom:104px;left:50%;transform:translateX(-50%);z-index:22;pointer-events:none;padding:7px 16px;background:rgba(24,18,12,0.88);color:#ffe2a4;border:1px solid rgba(231,196,122,0.8);border-radius:3px;font:600 12.5px Cinzel,serif;letter-spacing:0.5px;opacity:0;transition:opacity 0.25s ease;text-align:center;max-width:80vw;';
+    document.body.appendChild(toastEl);
+  }
+  toastEl.textContent = text;
+  toastEl.style.opacity = '1';
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { if (toastEl) toastEl.style.opacity = '0'; }, 3800);
+}
+
+const combat = new CombatManager({
+  scene, physics, aragorn, runeReveal, audio, playerPos: pos,
+  hooks: {
+    onPlayerRespawn: () => {
+      vy = 0; horizVX = 0; horizVZ = 0; onGround = true;
+      aragorn.yaw = camYaw + Math.PI;
+      aragorn.root.position.copy(pos);
+      aragorn.root.rotation.y = aragorn.yaw;
+      snapCamera();
+      runeReveal.show({
+        variant: 'elven', tengwar: 'Estel', title: 'Renewed Hope', sub: '重整旗鼓 · 希望重燃',
+        lore: 'You rise again — liberated camps keep their White Tree banners and remain safe havens.（你已重整旗鼓：已解放的白树旗帜营地仍是安全港。）',
+        hold: 3400,
+      });
+    },
+    onCampLiberated: (c) => {
+      runeReveal.show({
+        variant: 'liberation', tengwar: 'White Tree', title: 'Camp Liberated', sub: `${c.nameEn} · ${c.nameZh}`,
+        lore: `The Red Eye standard has fallen. Max HP increased (+10) and this camp is now your respawn haven.（魔眼旗帜倒下：生命上限 +10，此地成为你的重生营地。）`,
+        hold: 5000,
+      });
+      refreshMapCards();
+    },
+    onToast: (text) => showToast(text),
+  },
+});
+
+function clampBirdTargetBounds() {
+  birdTarget.x = THREE.MathUtils.clamp(birdTarget.x, -700, 2150);
+  birdTarget.z = THREE.MathUtils.clamp(birdTarget.z, -700, 2500);
+}
+
+function applyBirdPreset(id, instant = false) {
+  const p = BIRD_PRESETS.find(pp => pp.id === id);
+  if (!p) return false;
+  document.querySelectorAll('[data-bird-preset]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.birdPreset === id);
+  });
+  if (!birdMode) {
+    birdYaw = p.yaw; birdPitch = p.pitch; birdDist = p.dist;
+    birdTarget.set(p.target[0], p.target[1], p.target[2]);
+    toggleBird(true);
+    if (instant) { viewTransition = null; updateBirdCamera(1, true); }
+    return true;
+  }
+  const fromPos = camera.position.clone();
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  const fromLook = fromPos.clone().addScaledVector(dir, Math.min(120, birdDist * 0.4));
+  birdYaw = p.yaw; birdPitch = p.pitch; birdDist = p.dist;
+  birdTarget.set(p.target[0], p.target[1], p.target[2]);
+  if (instant) {
+    viewTransition = null;
+    updateBirdCamera(1, true);
+  } else {
+    viewTransition = { fromPos, fromLook, fromFov: camera.fov, t: 0 };
+  }
+  return true;
+}
 
 function birdCameraPose() {
   const cp = Math.cos(birdPitch);
@@ -149,8 +238,7 @@ function updateBirdCamera(dt, instant) {
   const iz = Number(keys.has('KeyW') || keys.has('ArrowUp')) - Number(keys.has('KeyS') || keys.has('ArrowDown'));
   birdTarget.x += (Math.cos(birdYaw) * ix - Math.sin(birdYaw) * iz) * speed;
   birdTarget.z += (-Math.sin(birdYaw) * ix - Math.cos(birdYaw) * iz) * speed;
-  birdTarget.x = THREE.MathUtils.clamp(birdTarget.x, -560, 560);
-  birdTarget.z = THREE.MathUtils.clamp(birdTarget.z, -560, 560);
+  clampBirdTargetBounds();
   const pose = birdCameraPose();
   camera.position.copy(pose.position);
   camera.lookAt(pose.target);
@@ -186,7 +274,32 @@ function toggleBird(force) {
   document.getElementById('btn-bird').setAttribute('aria-pressed', String(birdMode));
   document.getElementById('btn-bird').innerHTML = birdMode ? '◈ Return <kbd>C</kbd>' : '◈ Bird View <kbd>C</kbd>';
   aragorn.root.visible = !birdMode;
-  if (birdMode) runeReveal.clear();
+  if (combat) {
+    combat.setBlock(false);
+    combat.lockTarget = null;
+  }
+  if (birdMode) {
+    runeReveal.clear();
+    updateBirdHintTitle();
+  }
+}
+
+function updateBirdHintTitle() {
+  const tEl = document.getElementById('bird-title'), sEl = document.getElementById('bird-subtitle');
+  if (!tEl || !sEl) return;
+  if (Math.abs(birdTarget.x - 768) < 25 && Math.abs(birdTarget.z - 428) < 25) {
+    tEl.textContent = 'Two Realms · Imladris to Mordor';
+    sEl.textContent = '两境同框 · 自幽谷至魔多 · TWO REALMS PANORAMA';
+  } else if (birdTarget.x > 750 && birdTarget.z > 650) {
+    tEl.textContent = 'Mordor · Land of Shadow';
+    sEl.textContent = '魔多 · 黑土地与魔眼之地 · CINEMATIC MORDOR';
+  } else if (birdTarget.x + birdTarget.z > 320) {
+    tEl.textContent = 'The Road to Mordor';
+    sEl.textContent = '东南远征走廊 · THE SOUTHEAST CORRIDOR';
+  } else {
+    tEl.textContent = 'The Valley of Imladris';
+    sEl.textContent = '瑞文戴尔 · 电影式鸟瞰 · CINEMATIC OVERLOOK';
+  }
 }
 
 let mapDlg = document.getElementById('map-modal');
@@ -195,7 +308,10 @@ let helpDlg = document.getElementById('help-modal');
 // Local water surface for player safety: actual graph water footprints (streams, pools, river edges) only,
 // so dry rock shelves between waterfall ledges are never treated as deep water.
 function localWaterLevel(x, z) {
-  return waterSurfaceAt(x, z);
+  const w = waterSurfaceAt(x, z);
+  if (w !== null) return w;
+  const mw = mordorWaterAt(x, z);
+  return mw !== null ? mw : null;
 }
 
 function updateCamera(dt, instant = false) {
@@ -208,11 +324,23 @@ function updateCamera(dt, instant = false) {
     updateViewTransition(dt);
     return;
   }
+  const lockInfo = combat?.getLockTargetInfo?.();
+  if (!instant && lockInfo && !dragging) {
+    const desiredYaw = Math.atan2(pos.x - lockInfo.x, pos.z - lockInfo.z);
+    let diff = desiredYaw - camYaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    camYaw += diff * Math.min(1, dt * 3.2);
+  }
+
+  const inInterior = currentZone?.id === 'sammath_naur' || currentZone?.id === 'barad_dur_halls' || currentZone?.id === 'shelob_lair';
+  if (inInterior) camPitch = THREE.MathUtils.clamp(camPitch, -0.24, 0.52);
+
   const goalTarget = new THREE.Vector3(pos.x, pos.y + 1.68, pos.z);
   if (instant) smoothTarget.copy(goalTarget);
   else smoothTarget.lerp(goalTarget, Math.min(1, dt * 14));
 
-  targetDist = Math.max(1.4, Math.min(26, targetDist));
+  targetDist = Math.max(1.4, Math.min(inInterior ? 18 : 26, targetDist));
   camDist += (targetDist - camDist) * (instant ? 1 : Math.min(1, dt * 10));
 
   const cp = Math.cos(camPitch), sp = Math.sin(camPitch);
@@ -258,8 +386,9 @@ function snapCamera() {
 }
 
 function stepPlayer(dt) {
-  if (birdMode) { aragorn.update(dt, 0, false, onGround); return; }
-  const anyDialog = mapDlg.open || helpDlg.open;
+  aragorn.combatPaused = isAnyModalOpen() || !!activeNpc;
+  if (birdMode) { aragorn.combatPaused = false; aragorn.update(dt, 0, false, onGround); return; }
+  const anyDialog = isAnyModalOpen() || combat.playerDownTimer > 0;
   let ix = 0, iz = 0;
   if (!anyDialog) {
     if (keys.has('KeyW') || keys.has('ArrowUp')) iz += 1;
@@ -277,24 +406,29 @@ function stepPlayer(dt) {
     wz = fz * iz + rz * ix;
   }
 
-  const sprinting = (keys.has('ShiftLeft') || keys.has('ShiftRight')) && mag > 0;
+  const ov = combat.getMovementOverride();
+  const lockInfo = combat.getLockTargetInfo?.() || null;
+  const sprinting = !ov && (keys.has('ShiftLeft') || keys.has('ShiftRight')) && mag > 0;
   let targetSpeed = mag > 0 ? (sprinting ? 9.0 : 4.6) : 0;
   const playerWater = localWaterLevel(pos.x, pos.z);
   if (playerWater !== null && pos.y < playerWater + 0.05 && physics.heightAt(pos.x, pos.z) < playerWater - 0.15) targetSpeed *= 0.62;
 
-  const accel = targetSpeed > Math.hypot(horizVX, horizVZ) ? 18 : 14;
-  const blend = Math.min(1, dt * accel);
-  horizVX += (wx * targetSpeed - horizVX) * blend;
-  horizVZ += (wz * targetSpeed - horizVZ) * blend;
+  if (ov && ov.direct) {
+    horizVX = ov.vx; horizVZ = ov.vz;
+  } else {
+    targetSpeed *= ov?.speedScale ?? 1;
+    const accel = targetSpeed > Math.hypot(horizVX, horizVZ) ? 18 : 14;
+    const blend = Math.min(1, dt * accel);
+    horizVX += (wx * targetSpeed - horizVX) * blend;
+    horizVZ += (wz * targetSpeed - horizVZ) * blend;
+  }
 
   const tryMove = (dx, dz) => {
     const nx = pos.x + dx, nz = pos.z + dz;
-    const tg = physics.heightAt(nx, nz);
-    if (onGround && tg - pos.y > 0.72) return false;
-    // Deep-water safety only inside actual water footprints (shallow ford slab and dry ledges stay walkable)
     const sup = physics.supportAt(nx, nz, pos.y, 0.68);
-    const localWater = waterSurfaceAt(nx, nz);
-    if (localWater !== null && sup < localWater - 1.25 && tg < localWater - 1.25) return false;
+    if (onGround && sup - pos.y > 0.72) return false;
+    const localWater = localWaterLevel(nx, nz);
+    if (localWater !== null && sup < localWater - 1.25 && physics.heightAt(nx, nz) < localWater - 1.25) return false;
     return true;
   };
 
@@ -314,11 +448,11 @@ function stepPlayer(dt) {
     const dot = horizVX * pushX + horizVZ * pushZ;
     if (dot < 0) { horizVX -= (dot / pLen2) * pushX; horizVZ -= (dot / pLen2) * pushZ; }
   }
-  if (onGround && physics.heightAt(candidate.x, candidate.z) - pos.y > 0.85) {
+  if (onGround && physics.supportAt(candidate.x, candidate.z, pos.y, 0.68) - pos.y > 0.85) {
     candidate.x = pos.x; candidate.z = pos.z;
   }
 
-  if (!anyDialog && onGround && keys.has('Space')) { vy = 8.4; onGround = false; }
+  if (!anyDialog && onGround && keys.has('Space') && !combat.blocking && !(combat.rollTimer > 0)) { vy = 8.4; onGround = false; }
 
   const refY = pos.y;
   vy -= 22.5 * dt;
@@ -337,24 +471,38 @@ function stepPlayer(dt) {
     let lo = 0, hi = 1;
     for (let i = 0; i < 10; i++) {
       const mid = (lo + hi) * 0.5;
-      const mx = pos.x + (candidate.x - pos.x) * mid, my = pos.y + (candidate.y - pos.y) * mid, mz = pos.z + (candidate.z - pos.z) * mid;
-      if (physics.rockCapsuleFree(mx, my, mz, 0.36, 1.82)) lo = mid; else hi = mid;
+      const mx2 = pos.x + (candidate.x - pos.x) * mid, my2 = pos.y + (candidate.y - pos.y) * mid, mz2 = pos.z + (candidate.z - pos.z) * mid;
+      if (physics.rockCapsuleFree(mx2, my2, mz2, 0.36, 1.82)) lo = mid; else hi = mid;
     }
     candidate.set(pos.x + (candidate.x - pos.x) * lo, pos.y + (candidate.y - pos.y) * lo, pos.z + (candidate.z - pos.z) * lo);
     vy = Math.min(0, vy);
     horizVX *= 0.5; horizVZ *= 0.5;
   }
 
+  // Lava contact is handled by CombatManager (returns to lastSafePos with 12 damage); deep-water reset
+  // applies only inside legacy Bruinen valley water footprints or if falling out of the world below y=-120.
   const fallWaterRef = localWaterLevel(candidate.x, candidate.z);
   const groundBelow = physics.heightAt(candidate.x, candidate.z);
-  if ((fallWaterRef !== null && candidate.y < fallWaterRef - 3.0 && groundBelow < fallWaterRef - 0.5) || candidate.y < riverWaterY(candidate.x) - 24) {
-    candidate.set(0, 4.8, 52); vy = 0; onGround = true;
+  const inLegacyBasin = candidate.x < 180 && candidate.z < 190 && Math.hypot(candidate.x, candidate.z + 15) < 620;
+  const legacyDrown = inLegacyBasin && fallWaterRef !== null && candidate.y < fallWaterRef - 3.0 && groundBelow < fallWaterRef - 0.5;
+  const legacyRiverFall = inLegacyBasin && candidate.y < riverWaterY(candidate.x) - 24;
+  if (legacyDrown || legacyRiverFall || candidate.y < -120) {
+    if (inLegacyBasin) candidate.set(0, 4.8, 52);
+    else if (combat.lastSafePos && Number.isFinite(combat.lastSafePos.x)) candidate.copy(combat.lastSafePos);
+    else candidate.set(0, 4.8, 52);
+    vy = 0; onGround = true;
   }
 
   pos.copy(candidate);
 
   const speed = Math.hypot(horizVX, horizVZ);
-  if (speed > 0.25 && mag > 0) {
+  if (combat.rollTimer > 0) {
+    if (Math.hypot(combat.rollDirX, combat.rollDirZ) > 0.05) aragorn.yaw = Math.atan2(combat.rollDirX, combat.rollDirZ);
+  } else if (combat.currentSwing) {
+    aragorn.yaw = combat.currentSwing.dirYaw;
+  } else if (lockInfo && combat.lockTarget && combat.lockTarget.hp > 0 && (aragorn.swordDrawn || combat.inCombat)) {
+    aragorn.yaw = Math.atan2(lockInfo.x - pos.x, lockInfo.z - pos.z);
+  } else if (speed > 0.25 && mag > 0) {
     const targetYaw = Math.atan2(horizVX, horizVZ);
     let diff = targetYaw - aragorn.yaw;
     while (diff > Math.PI) diff -= Math.PI * 2;
@@ -368,6 +516,7 @@ function stepPlayer(dt) {
     aragorn.yaw += diff * Math.min(1, dt * 6);
   }
 
+  aragorn.defeatTimer = combat.playerDownTimer;
   aragorn.root.position.copy(pos);
   aragorn.root.rotation.y = aragorn.yaw;
   aragorn.update(dt, speed, sprinting, onGround);
@@ -380,7 +529,8 @@ const zoneNameEl = document.getElementById('zone-name');
 const zoneZhEl = document.getElementById('zone-zh');
 const zoneSubEl = document.getElementById('zone-sub');
 const visited = new Set();
-const sortedZones = [...ZONES].sort((a, b) => b.priority - a.priority);
+const sortedZones = [...ALL_ZONES].sort((a, b) => b.priority - a.priority);
+let lastBrandRealm = '';
 let currentZone = null;
 let lastWaterDistance = 80, waterProxTimer = 0;
 
@@ -396,19 +546,71 @@ function zoneSharedEvidenceText(z) {
 }
 
 function zoneRuneLore(z) {
-  const textPart = z.loreIsParaphrase ? `Paraphrase: ${z.loreEn}` : `“${z.loreEn}”`;
-  return `${textPart} — ${zoneSharedEvidenceText(z)}`;
+  const textPart = z.loreIsParaphrase ? z.loreEn : `“${z.loreEn}”`;
+  const zhPart = z.loreZh ? ` · ${z.loreZh}` : '';
+  return `${textPart}${zhPart} — ${zoneSharedEvidenceText(z)}`;
 }
 
 function zoneMatches(z, p) {
   if (z.yMin !== undefined && p.y < z.yMin) return false;
   if (z.yMax !== undefined && p.y > z.yMax) return false;
-  if (z.box) return p.x >= z.box[0] && p.x <= z.box[1] && p.z >= z.box[2] && p.z <= z.box[3];
+  if (z.box) {
+    if (z.rotY) {
+      const dx = p.x - (z.box[0] + z.box[1]) * 0.5, dz = p.z - (z.box[2] + z.box[3]) * 0.5;
+      const c = Math.cos(z.rotY), s = Math.sin(z.rotY);
+      const lx = dx * c - dz * s, lz = dx * s + dz * c;
+      return Math.abs(lx) <= (z.box[1] - z.box[0]) * 0.5 && Math.abs(lz) <= (z.box[3] - z.box[2]) * 0.5;
+    }
+    return p.x >= z.box[0] && p.x <= z.box[1] && p.z >= z.box[2] && p.z <= z.box[3];
+  }
   if (z.circle) {
     const dx = p.x - z.circle[0], dz = p.z - z.circle[1];
     return dx * dx + dz * dz <= z.circle[2] * z.circle[2];
   }
+  if (z.lineBox) {
+    const L = z.lineBox, dx = L.bx - L.ax, dz = L.bz - L.az, l2 = dx * dx + dz * dz || 1;
+    const t = Math.max(0, Math.min(1, ((p.x - L.ax) * dx + (p.z - L.az) * dz) / l2));
+    const px = L.ax + dx * t - p.x, pz = L.az + dz * t - p.z;
+    return px * px + pz * pz <= L.halfWidth * L.halfWidth;
+  }
   return false;
+}
+
+function variantForZone(z) {
+  if (!z) return 'elven';
+  if (z.realm === 'mordor') return 'mordor';
+  if (z.realm === 'morgul') return 'morgul';
+  return 'elven';
+}
+
+function applyBrandRealm(realmKey) {
+  if (realmKey === lastBrandRealm) return;
+  lastBrandRealm = realmKey;
+  const kicker = document.getElementById('brand-kicker');
+  const title = document.getElementById('brand-title');
+  const sub = document.getElementById('brand-sub');
+  const miniRealm = document.getElementById('minimap-realm');
+  if (realmKey === 'mordor') {
+    kicker.textContent = 'MORDOR · THE BLACK LAND OF SHADOW';
+    title.innerHTML = 'Mordor <span id="brand-realm">Gorgoroth</span>';
+    sub.textContent = '魔多 · 黑土地（彩铅素描世界）';
+    if (miniRealm) miniRealm.textContent = 'Mordor';
+  } else if (realmKey === 'morgul') {
+    kicker.textContent = 'EPHEL DÚATH · MORGUL VALE';
+    title.innerHTML = 'Morgul <span id="brand-realm">Vale</span>';
+    sub.textContent = '魔古尔山谷 · 苍白尸光之地';
+    if (miniRealm) miniRealm.textContent = 'Ephel Dúath';
+  } else if (realmKey === 'wilderland') {
+    kicker.textContent = 'WILDERLAND · ROAD TO THE BLACK LAND';
+    title.innerHTML = 'Wilderland <span id="brand-realm">Road</span>';
+    sub.textContent = '荒原行旅 · 通往魔多的东南古道';
+    if (miniRealm) miniRealm.textContent = 'Wilderland';
+  } else {
+    kicker.textContent = 'IMLADRIS · LAST HOMELY HOUSE EAST OF THE SEA';
+    title.innerHTML = 'Rivendell <span id="brand-realm">Imladris</span>';
+    sub.textContent = '幽谷 · 瑞文戴尔（彩铅素描世界）';
+    if (miniRealm) miniRealm.textContent = 'Imladris';
+  }
 }
 
 function updateZone(allowReveal = true) {
@@ -418,6 +620,7 @@ function updateZone(allowReveal = true) {
     zoneNameEl.textContent = found.nameEn;
     zoneZhEl.textContent = found.nameZh;
     zoneSubEl.textContent = found.subZh;
+    applyBrandRealm(found.realm || 'rivendell');
     if (!visited.has(found.id)) {
       visited.add(found.id);
       if (allowReveal) {
@@ -426,23 +629,38 @@ function updateZone(allowReveal = true) {
           title: found.nameEn,
           sub: `${found.nameZh} · ${found.subZh}`,
           lore: zoneRuneLore(found),
+          variant: variantForZone(found),
+          glyph: found.realm === 'mordor' ? 'cirth' : 'tengwar',
           hold: 5600,
         });
       }
     }
   } else {
-    zoneNameEl.textContent = 'Valley of Imladris';
-    zoneZhEl.textContent = '幽谷山林';
-    zoneSubEl.textContent = '迷雾与飞瀑之间的隐秘之地';
+    const m = mordorAtmosphere(pos.x, pos.z);
+    if (mordorDomainAt(pos.x, pos.z) || m.ash > 0.25) {
+      zoneNameEl.textContent = m.marsh > 0.4 ? 'Marshes of the Vale' : m.ash > 0.4 ? 'Outer Mordor' : 'Southern Slopes';
+      zoneZhEl.textContent = m.marsh > 0.4 ? '泽地荒沼' : m.ash > 0.4 ? '魔多外缘' : '南山坡地';
+      zoneSubEl.textContent = m.ash > 0.4 ? '黑门与灰烬群山之间' : '魔多东南古道沿线';
+      applyBrandRealm(m.marsh > 0.4 || m.ash > 0.25 ? 'mordor' : 'wilderland');
+    } else {
+      zoneNameEl.textContent = 'Valley of Imladris';
+      zoneZhEl.textContent = '幽谷山林';
+      zoneSubEl.textContent = '迷雾与飞瀑之间的隐秘之地';
+      applyBrandRealm('rivendell');
+    }
   }
 }
 
 function teleportToZone(zone, reveal = true) {
   if (birdMode) toggleBird(false);
+  runeReveal.clear();
   viewTransition = null;
   pos.set(zone.spawn[0], zone.spawn[1], zone.spawn[2]);
-  const support = physics.supportAt(pos.x, pos.z, pos.y + 1.2, 1.6);
-  pos.y = Math.max(pos.y, support);
+  const support = physics.supportAt(pos.x, pos.z, pos.y + 0.8, 1.2);
+  pos.y = Number.isFinite(support) ? support : pos.y;
+  atmosphereSnap = true;
+  combat.notifyTeleport(pos);
+  combat.setBlock(false);
   updateWaterProximity();
   vy = 0; horizVX = 0; horizVZ = 0;
   camYaw = zone.camYaw; camPitch = zone.camPitch; targetDist = zone.camDist; camDist = zone.camDist;
@@ -452,6 +670,7 @@ function teleportToZone(zone, reveal = true) {
   onGround = true;
   keys.clear();
   snapCamera();
+  updateAtmosphere(0);
   visited.add(zone.id);
   updateZone(false);
   closeNpcDialog();
@@ -461,6 +680,8 @@ function teleportToZone(zone, reveal = true) {
       title: zone.nameEn,
       sub: `${zone.nameZh} · ${zone.subZh}`,
       lore: zoneRuneLore(zone),
+      variant: variantForZone(zone),
+      glyph: zone.realm === 'mordor' ? 'cirth' : 'tengwar',
       hold: 4800,
     });
   }
@@ -508,12 +729,20 @@ function openNpcDialog(npc) {
   npcDialogEl.classList.remove('hidden');
 }
 
-function nearestPoi() {
+function poiVerticalTolerance(p) {
+  return p.yTol ?? (p.kind === 'gate' || p.kind === 'mordor_lore' ? 8 : 3.2);
+}
+
+function nearestPoi(refPos = pos, extraRadius = 0) {
+  let best = null, bestD = Infinity;
   for (const p of world.interactables) {
-    const d = Math.hypot(p.pos.x - pos.x, p.pos.z - pos.z);
-    if (d < p.radius && Math.abs(p.pos.y - pos.y) < 3.2) return p;
+    const d = Math.hypot(p.pos.x - refPos.x, p.pos.z - refPos.z);
+    const dy = Math.abs(p.pos.y - refPos.y);
+    if (d < p.radius + extraRadius && dy < poiVerticalTolerance(p) + extraRadius * 0.35 && d < bestD) {
+      best = p; bestD = d;
+    }
   }
-  return null;
+  return best;
 }
 
 function chimeBell() {
@@ -533,43 +762,75 @@ function chimeBell() {
   } catch (_) {}
 }
 
-function interact() {
-  if (birdMode || mapDlg.open || helpDlg.open) return;
-  const npc = npcs.findNearest(pos, 3.9);
-  if (npc) {
-    if (activeNpc === npc && !npcDialogEl.classList.contains('hidden')) closeNpcDialog();
-    else { openNpcDialog(npc); playSoftChimeIfAudio(); }
-    return;
-  }
-  const poi = nearestPoi();
-  if (poi) {
-    chimeBell();
-    if (poi.kind === 'ring') {
+function triggerPoiAction(poi) {
+  if (typeof poi.action === 'function') {
+    const res = poi.action();
+    if (poi.triggerTerror || poi.id === 'palantir') audio.triggerTerrorDrop?.();
+    if (res && typeof res === 'object' && res.lore) {
       runeReveal.show({
-        tengwar: 'Ash nazg durbatuluk',
-        title: 'The One Ring',
-        sub: '至尊魔戒 · 魔戒大会之中心',
-        lore: 'Ash nazg durbatulûk, ash nazg gimbatul, ash nazg thrakatulûk agh burzum-ishi krimpatul.（魔戒铭文：至尊戒，驭众戒，魔戒引众戒，禁锢众戒黑暗中。）',
-        hold: 7200,
-      });
-    } else if (poi.kind === 'narsil') {
-      runeReveal.show({
-        tengwar: 'Narsil',
-        title: 'Shards of Narsil',
-        sub: '纳熙尔圣剑的碎片 · 伊熙尔杜之剑',
-        lore: '“Renewed shall be blade that was broken, the crownless again shall be king.” — 重铸断剑之日，无冕者加冕为王。',
-        hold: 6800,
-      });
-    } else {
-      runeReveal.show({
-        tengwar: 'Mabar',
-        title: 'The Elven Forge',
-        sub: '精灵锻造坊与军械库 · 重铸安督利尔之地',
-        lore: '“From the ashes a fire shall be woken, a light from the shadows shall spring.” — 余烬之中将苏醒烈火，阴影之中将跃出光明。',
-        hold: 6200,
+        tengwar: res.tengwar || 'Mordor',
+        title: res.title || poi.label || 'Lore',
+        sub: res.sub || '',
+        lore: res.lore,
+        variant: res.variant || 'mordor',
+        glyph: (res.variant || 'mordor') === 'mordor' ? 'cirth' : 'tengwar',
+        hold: 6400,
       });
     }
+    return;
   }
+  chimeBell();
+  if (poi.kind === 'ring') {
+    runeReveal.show({
+      tengwar: 'Ash nazg durbatuluk',
+      title: 'The One Ring',
+      sub: '至尊魔戒 · 魔戒大会之中心',
+      lore: 'Ash nazg durbatulûk, ash nazg gimbatul, ash nazg thrakatulûk agh burzum-ishi krimpatul.（魔戒铭文：至尊戒，驭众戒，魔戒引众戒，禁锢众戒黑暗中。）',
+      hold: 7200,
+    });
+  } else if (poi.kind === 'narsil') {
+    runeReveal.show({
+      tengwar: 'Narsil',
+      title: 'Shards of Narsil',
+      sub: '纳熙尔圣剑的碎片 · 伊熙尔杜之剑',
+      lore: '“Renewed shall be blade that was broken, the crownless again shall be king.” — 重铸断剑之日，无冕者加冕为王。',
+      hold: 6800,
+    });
+  } else {
+    runeReveal.show({
+      tengwar: 'Mabar',
+      title: 'The Elven Forge',
+      sub: '精灵锻造坊与军械库 · 重铸安督利尔之地',
+      lore: '“From the ashes a fire shall be woken, a light from the shadows shall spring.” — 余烬之中将苏醒烈火，阴影之中将跃出光明。',
+      hold: 6200,
+    });
+  }
+}
+
+function interact() {
+  if (isAnyModalOpen()) return;
+  if (birdMode) {
+    const ref = birdTarget;
+    let best = null, bestD = Infinity;
+    for (const p of world.interactables) {
+      if (p.kind !== 'gate' && p.kind !== 'mordor_lore') continue;
+      const d = Math.hypot(p.pos.x - ref.x, p.pos.z - ref.z);
+      if (d < p.radius + 60 && d < bestD) { best = p; bestD = d; }
+    }
+    if (best) { triggerPoiAction(best); }
+    return;
+  }
+  if (combat.getPrompt() && combat.interact()) return;
+  if (!combat.inCombat) {
+    const npc = npcs.findNearest(pos, 3.9);
+    if (npc) {
+      if (activeNpc === npc && !npcDialogEl.classList.contains('hidden')) closeNpcDialog();
+      else { openNpcDialog(npc); playSoftChimeIfAudio(); }
+      return;
+    }
+  }
+  const poi = nearestPoi();
+  if (poi) triggerPoiAction(poi);
 }
 
 function playSoftChimeIfAudio() {
@@ -589,10 +850,11 @@ function openModal(dlg, triggerBtn) {
   keys.clear();
   musicPanel.classList.add('hidden');
   btnMusicMenu.setAttribute('aria-expanded', 'false');
+  if (combat) combat.setBlock(false);
   if (!dlg.open) {
     dlg.dataset.returnFocus = triggerBtn?.id || '';
     dlg.showModal();
-    if (dlg === mapDlg) drawWorldOverview();
+    if (dlg === mapDlg) { refreshMapCards(); drawWorldOverview(); }
   }
 }
 
@@ -612,17 +874,53 @@ document.querySelectorAll('[data-close]').forEach(btn => {
 });
 
 const mapList = document.getElementById('map-list');
-for (const z of ZONES) {
+let currentMapScope = 'all';
+const mapCardEntries = [];
+const escapeHtmlLocal = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+for (const z of ALL_ZONES) {
   const b = document.createElement('button');
   b.type = 'button';
-  b.className = 'map-item';
-  b.innerHTML = `<strong>${z.nameEn}</strong><span class="m-zh">${z.nameZh}</span><span class="m-desc">${z.subZh}</span><span class="m-desc">${zoneSharedEvidenceText(z)}</span>`;
+  b.className = `map-item realm-${z.realm || 'rivendell'}`;
+  b.dataset.zoneId = z.id;
+  const tag = z.evidenceType === 'film' ? 'Film' : z.evidenceType === 'book' ? 'Book' : 'Reconstruction';
+  const realmTag = z.realm === 'mordor' ? 'Mordor' : z.realm === 'morgul' ? 'Morgul Vale' : z.realm === 'wilderland' ? 'Wilderland' : 'Imladris';
+  b.innerHTML = `<strong>${escapeHtmlLocal(z.nameEn)}</strong><span class="m-zh">${escapeHtmlLocal(z.nameZh)}</span><span class="m-desc">${escapeHtmlLocal(z.subZh)}</span><span class="m-tag">${tag}</span><span class="m-tag">${realmTag}</span><span class="m-desc">${escapeHtmlLocal(zoneSharedEvidenceText(z))}</span>`;
   b.addEventListener('click', () => { mapDlg.close(); teleportToZone(z, true); });
   mapList.appendChild(b);
+  mapCardEntries.push({ zone: z, btn: b });
 }
+
+function refreshMapCards() {
+  for (const { zone, btn } of mapCardEntries) {
+    const show = currentMapScope === 'all'
+      || (currentMapScope === 'rivendell' && !zone.realm)
+      || (currentMapScope === 'mordor' && !!zone.realm);
+    btn.style.display = show ? '' : 'none';
+  }
+}
+
+document.querySelectorAll('[data-map-scope]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    currentMapScope = btn.dataset.mapScope;
+    document.querySelectorAll('[data-map-scope]').forEach(b => {
+      const on = b === btn;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', String(on));
+    });
+    const cap = document.getElementById('overview-caption');
+    if (cap) {
+      if (currentMapScope === 'rivendell') cap.innerHTML = 'IMLADRIS VALLEY · 520 m EXPLORABLE CORE <span>瑞文戴尔山谷总览</span>';
+      else if (currentMapScope === 'mordor') cap.innerHTML = 'MORDOR & EPHEL DÚATH · LAVA, FORTRESSES & CAMPS <span>魔多要塞、熔岩与战营（实时旗帜状态）</span>';
+      else cap.innerHTML = 'MIDDLE-EARTH CORRIDOR · RIVENDELL NW → MORDOR SE (~135°) <span>双境连续压缩走廊</span>';
+    }
+    refreshMapCards();
+    drawWorldOverview();
+  });
+});
+
 const mapIntroEl = document.querySelector('#map-modal .modal-intro');
 if (mapIntroEl) {
-  mapIntroEl.textContent = `${ZONES.length} destinations — cards and runes show Text source separately from Layout basis (Film observation / Book derivation / Reconstruction choice) and Reconstruction note. Shared river, tributaries and pools come from the watercourse graph; click any card to travel.`;
+  mapIntroEl.textContent = `${ALL_ZONES.length} destinations (${ZONES.length} Rivendell + ${MORDOR_ZONES.length} Mordor corridor) — every card separates Text source from Layout basis (Film observation / Book derivation / Reconstruction choice) and Reconstruction note. Mordor lies SE (~135° bearing) of Rivendell on one continuous walkable route; click any card to travel.`;
 }
 
 // Shared watercourse samples for BOTH map modes (main river, stream channels, pools, falls)
@@ -721,19 +1019,113 @@ function drawWatercoursesOnMap(c, project, scale) {
   }
 }
 
+function overviewView(scope, W, H) {
+  const bounds = scope === 'rivendell'
+    ? { x0: -580, x1: 580, z0: -580, z1: 580 }
+    : scope === 'mordor'
+      ? { x0: 430, x1: 1820, z0: 660, z1: 2420 }
+      : { x0: -550, x1: 2150, z0: -550, z1: 2550 };
+  const cx = (bounds.x0 + bounds.x1) * 0.5, cz = (bounds.z0 + bounds.z1) * 0.5;
+  const scale = Math.min((W - 48) / (bounds.x1 - bounds.x0), (H - 48) / (bounds.z1 - bounds.z0));
+  return { bounds, cx, cz, scale, project: (x, z) => [W / 2 + (x - cx) * scale, H / 2 + (z - cz) * scale] };
+}
+
+const overviewBaseCache = new Map();
+
+function drawMordorFeaturesOnMap(c, project, scale) {
+  // Sea of Nurnen distant lake
+  {
+    const [lx, ly] = project(nurnenLake.x, nurnenLake.z);
+    c.save();
+    c.beginPath(); c.ellipse(lx, ly, nurnenLake.rx * scale, nurnenLake.rz * scale, 0, 0, Math.PI * 2);
+    c.fillStyle = 'rgba(83,122,133,0.85)'; c.fill();
+    c.strokeStyle = '#3c6069'; c.lineWidth = 1.2; c.stroke();
+    c.restore();
+  }
+  // Marsh pools
+  for (const p of MORDOR_MARSH_POOLS) {
+    const [px, py] = project(p.x, p.z);
+    c.beginPath(); c.ellipse(px, py, Math.max(1.5, p.rx * scale), Math.max(1.2, p.rz * scale), 0, 0, Math.PI * 2);
+    c.fillStyle = 'rgba(78,112,116,0.85)'; c.fill();
+  }
+  // Lava and Morgulduin channels
+  for (const f of MORDOR_LAVA_FLOWS) {
+    const isLava = f.kind === 'lava';
+    const lw = Math.max(isLava ? 2.2 : 1.8, f.width * scale * 0.65);
+    for (const [col, mult] of isLava ? [['#a83820', 1.25], ['#e4782e', 0.62]] : [['#5f9482', 1.2], ['#9bcbb6', 0.55]]) {
+      c.strokeStyle = col; c.lineWidth = lw * mult; c.lineJoin = 'round'; c.lineCap = 'round';
+      c.beginPath();
+      f.points.forEach((p, i) => { const [x, y] = project(p[0], p[1]); if (i === 0) c.moveTo(x, y); else c.lineTo(x, y); });
+      c.stroke();
+    }
+  }
+  // Continuous road network (points are [x, z, y] triples)
+  for (const [routeId, pts] of Object.entries(TRAIL_ROUTES)) {
+    c.save();
+    if (routeId !== 'main') c.setLineDash([5, 4]);
+    c.strokeStyle = routeId === 'main' ? '#6d4a2b' : '#8b6438';
+    c.lineWidth = routeId === 'main' ? 2.2 : 1.7;
+    c.lineJoin = 'round';
+    c.beginPath();
+    pts.forEach((p, i) => { const [x, y] = project(p[0], p[1]); if (i === 0) c.moveTo(x, y); else c.lineTo(x, y); });
+    c.stroke();
+    c.restore();
+  }
+  c.strokeStyle = '#6d4a2b'; c.lineWidth = 1.8;
+  c.beginPath();
+  SOUTH_MEADOW_APPROACH.forEach((p, i) => { const [x, y] = project(p[0], p[1]); if (i === 0) c.moveTo(x, y); else c.lineTo(x, y); });
+  c.stroke();
+
+  // Fortress walls on map
+  c.strokeStyle = '#2d2420'; c.lineCap = 'butt';
+  c.lineWidth = Math.max(2.5, 8 * scale);
+  c.beginPath();
+  let [ax, ay] = project(822, 920), [bx, by] = project(940, 920);
+  c.moveTo(ax, ay); c.lineTo(bx, by);
+  [ax, ay] = project(980, 920); [bx, by] = project(1098, 920);
+  c.moveTo(ax, ay); c.lineTo(bx, by);
+  c.stroke();
+  c.lineWidth = 2;
+  c.beginPath();
+  [ax, ay] = project(880, 1150); [bx, by] = project(1040, 1150);
+  c.moveTo(ax, ay); c.lineTo(bx, by);
+  c.stroke();
+
+  // Mountain range chevrons (atlas style)
+  const ridges = [
+    [[1090, 860], [1650, 865]], [[835, 900], [828, 1600]], [[860, 1710], [1550, 1708]],
+    [[150, 195], [310, 315]],
+  ];
+  c.strokeStyle = 'rgba(88,66,42,0.65)'; c.lineWidth = 1.1;
+  for (const [a, b] of ridges) {
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const n = Math.max(3, Math.floor(len / 48));
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, wx = a[0] + (b[0] - a[0]) * t, wz = a[1] + (b[1] - a[1]) * t;
+      const [mx, my] = project(wx, wz);
+      c.beginPath(); c.moveTo(mx - 4, my + 3); c.lineTo(mx, my - 4); c.lineTo(mx + 4, my + 3); c.stroke();
+    }
+  }
+}
+
 function getMapModel() {
   const ov = document.getElementById('world-overview'), mini = miniCanvas;
+  const ovView = overviewView(currentMapScope, ov.width, ov.height);
   const build = (W, H, project) => ({
     width: W, height: H,
     river: MAP_RIVER.map(s => { const [px, py] = project(s.x, s.z); return { x: s.x, y: s.y, z: s.z, waterY: s.waterY, px, py }; }),
     streams: MAP_STREAMS.map(st => ({ id: st.id, width: st.width, points: st.pts.map(p => project(p[0], p[2])) })),
     pools: MAP_POOLS.map(p => { const [px, py] = project(p.x, p.z); return { id: p.id, x: p.x, z: p.z, radius: p.radius, px, py }; }),
-    destinations: ZONES.map(z => { const [px, py] = project(z.spawn[0], z.spawn[2]); return { id: z.id, nameEn: z.nameEn, wx: z.spawn[0], wz: z.spawn[2], px, py }; }),
+    destinations: ALL_ZONES.map(z => { const [px, py] = project(z.spawn[0], z.spawn[2]); return { id: z.id, nameEn: z.nameEn, wx: z.spawn[0], wz: z.spawn[2], px, py }; }),
     player: (() => { const [px, py] = project(pos.x, pos.z); return { x: pos.x, y: pos.y, z: pos.z, px, py }; })(),
   });
-  const scale = Math.min((ov.width - 40) / 1180, (ov.height - 40) / 1180);
   return {
-    overview: build(ov.width, ov.height, (x, z) => [ov.width / 2 + x * scale, ov.height / 2 + (z + 15) * scale]),
+    overview: {
+      ...build(ov.width, ov.height, ovView.project),
+      scope: currentMapScope,
+      camps: combat.camps.map(c => { const [px, py] = ovView.project(c.x, c.z); return { id: c.id, state: c.state, wx: c.x, wz: c.z, px, py }; }),
+      bounds: ovView.bounds,
+    },
     minimap: {
       ...build(mini.width, mini.height, w2m),
       labels: MINI_LABEL_LAYOUT.map(l => ({ text: l.text, x: l.x, y: l.y, w: l.w, h: l.h })),
@@ -742,46 +1134,77 @@ function getMapModel() {
   };
 }
 
-function drawWorldOverview(target = document.getElementById('world-overview')) {
-  if (!target) return;
-  const c = target.getContext('2d'), W = target.width, H = target.height;
-  const scale = Math.min((W - 40) / 1180, (H - 40) / 1180);
-  const project = (x, z) => [W / 2 + x * scale, H / 2 + (z + 15) * scale];
-  c.save();
-  c.fillStyle = '#e9dfc5'; c.fillRect(0, 0, W, H);
-  const low = new THREE.Color(0xd6d9b8), high = new THREE.Color(0x91a4a2);
-  for (let x = -600; x <= 600; x += 40) {
-    for (let z = -600; z <= 600; z += 40) {
-      const y = physics.heightAt(x, z);
-      const col = low.clone().lerp(high, THREE.MathUtils.clamp(y / 580, 0, 1));
-      const wl = waterSurfaceAt(x, z);
-      if (wl !== null && y < wl - 0.4) col.set(0x8da9a8);
-      const [px, py] = project(x, z);
-      c.fillStyle = col.getStyle();
-      c.fillRect(px - 20 * scale, py - 20 * scale, 40 * scale + 0.5, 40 * scale + 0.5);
+function buildOverviewBase(W, H, scope, view) {
+  const key = `${scope}|${W}x${H}`;
+  if (overviewBaseCache.has(key)) return overviewBaseCache.get(key);
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const c = cv.getContext('2d'), b = view.bounds, scale = view.scale;
+  c.fillStyle = '#eadfc5'; c.fillRect(0, 0, W, H);
+  const low = new THREE.Color(0xd2d6b4), high = new THREE.Color(0x9aa9a4), rock = new THREE.Color(0x9ba39a);
+  const ochre = new THREE.Color(0xd3c092), ashC = new THREE.Color(0xb29886), marshC = new THREE.Color(0xa4bab3), morgC = new THREE.Color(0xb4c9ae);
+  const tmp = new THREE.Color();
+  const step = scope === 'all' ? 34 : scope === 'mordor' ? 15 : 20;
+  for (let wx = b.x0; wx <= b.x1; wx += step) {
+    for (let wz = b.z0; wz <= b.z1; wz += step) {
+      const y = physics.heightAt(wx, wz), m = mordorAtmosphere(wx, wz);
+      tmp.copy(low).lerp(high, THREE.MathUtils.clamp(y / 520, 0, 1));
+      if (y > 150) tmp.lerp(rock, Math.min(1, (y - 150) / 320));
+      tmp.lerp(ochre, Math.min(0.85, m.desolate * 0.45 + m.ash * 0.2));
+      tmp.lerp(marshC, m.marsh * 0.85);
+      tmp.lerp(ashC, m.ash * 0.9);
+      tmp.lerp(morgC, m.morgul * 0.8);
+      const wl = waterSurfaceAt(wx, wz);
+      if (wl !== null && y < wl - 0.4) tmp.set(0x8da9a8);
+      const [px, py] = view.project(wx, wz);
+      c.fillStyle = tmp.getStyle();
+      c.fillRect(px - step * scale * 0.5 - 0.3, py - step * scale * 0.5 - 0.3, step * scale + 0.7, step * scale + 0.7);
     }
   }
+  if (overviewBaseCache.size > 6) overviewBaseCache.clear();
+  overviewBaseCache.set(key, cv);
+  return cv;
+}
 
-  const trail = world.landscape.stats.pathEndpoints.slice(0,-1);
+function drawWorldOverview(target = document.getElementById('world-overview'), scopeOverride = null) {
+  if (!target) return;
+  const scope = scopeOverride || currentMapScope;
+  const c = target.getContext('2d'), W = target.width, H = target.height;
+  const view = overviewView(scope, W, H), { scale, project } = view;
+  c.save();
+  c.drawImage(buildOverviewBase(W, H, scope, view), 0, 0);
+
+  const trail = world.landscape.stats.pathEndpoints.slice(0, -1);
   c.beginPath();
-  trail.forEach((p,i) => { const [x,y] = project(p[0],p[2]); if(i===0)c.moveTo(x,y);else c.lineTo(x,y); });
+  trail.forEach((p, i) => { const [x, y] = project(p[0], p[2]); if (i === 0) c.moveTo(x, y); else c.lineTo(x, y); });
   c.strokeStyle = '#725332'; c.lineWidth = 2.0; c.lineJoin = 'round'; c.stroke();
-  c.strokeStyle = 'rgba(113,91,48,0.58)'; c.lineWidth = 1.1; c.setLineDash([5,5]);
-  c.beginPath(); c.arc(...project(0,-15), 520 * scale, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
 
   drawWatercoursesOnMap(c, project, scale);
+  drawMordorFeaturesOnMap(c, project, scale);
 
-  const labelOrder = ['north_falls','west_ford','pine_approach','lower_valley','high_garden','east_porch','bilbo_room','forge','council','hall','south_overlook'];
+  c.strokeStyle = 'rgba(113,91,48,0.58)'; c.lineWidth = 1.1; c.setLineDash([5, 5]);
+  c.beginPath(); c.arc(...project(0, -15), 520 * scale, 0, Math.PI * 2); c.stroke();
+  c.strokeStyle = 'rgba(140,62,36,0.55)';
+  c.beginPath(); c.arc(...project(MORDOR_CENTRE.x, MORDOR_CENTRE.z), MORDOR_CENTRE.r * scale, 0, Math.PI * 2); c.stroke();
+  c.setLineDash([]);
+
+  const labelOrder = scope === 'rivendell'
+    ? ['north_falls', 'west_ford', 'pine_approach', 'lower_valley', 'high_garden', 'east_porch', 'bilbo_room', 'forge', 'council', 'hall', 'south_overlook']
+    : scope === 'mordor'
+      ? ['dead_marshes', 'dagorlad', 'slag_hills', 'morannon', 'udun', 'isenmouthe', 'gorgoroth', 'saurons_road', 'barad_dur', 'orodruin', 'minas_morgul', 'cirith_ungol', 'shelob_lair', 'sea_of_nurnen_vista']
+      : ['south_overlook', 'hall', 'council', 'north_falls', 'misty_saddle', 'brown_lands', 'emyn_muil', 'dead_marshes', 'dagorlad', 'morannon', 'udun', 'isenmouthe', 'barad_dur', 'orodruin', 'minas_morgul', 'cirith_ungol', 'sea_of_nurnen_vista'];
   const labelItems = [];
   if (W > 400) {
-    c.font = '600 10px Cinzel, serif'; c.textAlign = 'left'; c.textBaseline = 'alphabetic';
-    const placed = [{ x: 12, y: 12, w: 228, h: 46 }];
+    c.font = '600 11px Cinzel, serif'; c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+    const placed = [{ x: 10, y: 10, w: 246, h: 44 }];
     const overlaps = (a, b) => a.x - 4 < b.x + b.w + 4 && a.x + a.w + 4 > b.x - 4 && a.y - 4 < b.y + b.h + 4 && a.y + a.h + 4 > b.y - 4;
     for (const id of labelOrder) {
-      const z = ZONES.find(zz => zz.id === id);
+      const z = ALL_ZONES.find(zz => zz.id === id);
       if (!z) continue;
       const [dx, dy] = project(z.spawn[0], z.spawn[2]);
-      const tw = c.measureText(z.nameEn).width, th = 12;
+      if (dx < 0 || dx > W || dy < 0 || dy > H) continue;
+      const label = z.nameEn;
+      const tw = c.measureText(label).width, th = 12;
       const cands = [
         [10, -12], [-tw - 10, -12], [12, 14], [-tw - 12, 16], [-tw / 2 - 6, -30], [-tw / 2 - 6, 28],
         [24, -46], [24, 40], [-tw - 28, -44], [-tw - 28, 44], [54, -58], [54, 56], [-tw - 60, -58], [-tw - 60, 58],
@@ -790,14 +1213,9 @@ function drawWorldOverview(target = document.getElementById('world-overview')) {
       const fits = (boxRect) => {
         if (boxRect.x < 8 || boxRect.x + tw > W - 8 || boxRect.y < 10 || boxRect.y + th > H - 8) return false;
         if (placed.some(p => overlaps(boxRect, p))) return false;
-        const onRiver = MAP_RIVER.some(rs => {
-          const [rx, ry] = project(rs.x, rs.z);
-          return Math.abs(rx - (boxRect.x + tw / 2)) < tw / 2 + 12 && Math.abs(ry - (boxRect.y + th / 2)) < th / 2 + 10;
-        });
-        if (onRiver) return false;
-        return !ZONES.some(zz => {
+        return !ALL_ZONES.some(zz => {
           const [dx2, dy2] = project(zz.spawn[0], zz.spawn[2]);
-          return dx2 >= boxRect.x - 6 && dx2 <= boxRect.x + tw + 6 && dy2 >= boxRect.y - 6 && dy2 <= boxRect.y + th + 6;
+          return dx2 >= boxRect.x - 5 && dx2 <= boxRect.x + tw + 5 && dy2 >= boxRect.y - 5 && dy2 <= boxRect.y + th + 5;
         });
       };
       let chosenPos = null;
@@ -805,7 +1223,7 @@ function drawWorldOverview(target = document.getElementById('world-overview')) {
         const boxRect = { x: dx + ox, y: dy + oy - 10, w: tw, h: th };
         if (fits(boxRect)) { chosenPos = [ox, oy]; break; }
       }
-      for (let r = 52; r <= 280 && !chosenPos; r += 22) {
+      for (let r = 52; r <= 280 && !chosenPos; r += 20) {
         for (let k = 0; k < 24; k++) {
           const a = (k / 24) * Math.PI * 2;
           const ox = Math.cos(a) * r, oy = Math.sin(a) * r * 0.7;
@@ -816,7 +1234,7 @@ function drawWorldOverview(target = document.getElementById('world-overview')) {
       if (chosenPos) {
         const [ox, oy] = chosenPos;
         placed.push({ x: dx + ox, y: dy + oy - 10, w: tw, h: th });
-        labelItems.push({ name: z.nameEn, tw, x: dx, y: dy, lx: dx + ox, ly: dy + oy });
+        labelItems.push({ name: label, tw, x: dx, y: dy, lx: dx + ox, ly: dy + oy, mordor: z.realm === 'mordor' || z.realm === 'morgul' });
       }
     }
     c.strokeStyle = 'rgba(91,70,38,0.48)'; c.lineWidth = 0.8;
@@ -824,44 +1242,66 @@ function drawWorldOverview(target = document.getElementById('world-overview')) {
       c.beginPath(); c.moveTo(it.x, it.y); c.lineTo(it.lx + (it.lx >= it.x ? 0 : it.tw), it.ly - 3); c.stroke();
     }
   }
-  for (const z of ZONES) {
-    const [x,y] = project(z.spawn[0],z.spawn[2]);
+
+  for (const z of ALL_ZONES) {
+    const [x, y] = project(z.spawn[0], z.spawn[2]);
+    if (x < -5 || x > W + 5 || y < -5 || y > H + 5) continue;
     c.fillStyle = visited.has(z.id) ? '#a2672d' : '#665b41';
-    c.strokeStyle = 'rgba(247,235,201,0.85)'; c.lineWidth = 0.8;
-    c.beginPath(); c.arc(x,y, W > 400 ? 3.2 : 2.0,0,Math.PI*2); c.fill(); c.stroke();
+    c.strokeStyle = 'rgba(247,235,201,0.88)'; c.lineWidth = 0.9;
+    c.beginPath(); c.arc(x, y, W > 400 ? 3.2 : 2.0, 0, Math.PI * 2); c.fill(); c.stroke();
   }
+
+  // Live camp banner markers
+  for (const camp of combat.camps) {
+    const [x, y] = project(camp.x, camp.z);
+    if (x < 0 || x > W || y < 0 || y > H) continue;
+    c.save();
+    if (camp.state === 'liberated') {
+      c.fillStyle = '#2f7a46'; c.strokeStyle = '#f4ffe8'; c.lineWidth = 1.5;
+      c.beginPath(); c.arc(x, y, 6.2, 0, Math.PI * 2); c.fill(); c.stroke();
+      c.fillStyle = '#eaffdf'; c.fillRect(x - 1, y - 4, 2, 8);
+    } else {
+      c.fillStyle = camp.state === 'guards_broken' ? '#d8962b' : '#a62618';
+      c.strokeStyle = '#fff1d2'; c.lineWidth = 1.2;
+      c.beginPath(); c.moveTo(x, y - 6.5); c.lineTo(x + 6, y); c.lineTo(x, y + 6.5); c.lineTo(x - 6, y); c.closePath(); c.fill(); c.stroke();
+    }
+    c.restore();
+  }
+
   if (W > 400) {
-    c.font = '600 10px Cinzel, serif'; c.fillStyle = '#3b3021';
+    c.font = '600 11px Cinzel, serif'; c.textAlign = 'left';
     for (const it of labelItems) {
-      c.lineWidth = 3.2; c.strokeStyle = 'rgba(243,232,205,0.92)';
+      c.lineWidth = 3.4; c.strokeStyle = 'rgba(247,238,216,0.94)';
       c.strokeText(it.name, it.lx, it.ly);
+      c.fillStyle = it.mordor ? '#5a2116' : '#3b3021';
       c.fillText(it.name, it.lx, it.ly);
     }
-    // River elevation profile inset using the same shared river samples
-    const bx = 14, by = 14, bw = 226, bh = 42;
-    c.fillStyle = 'rgba(246,237,216,0.92)'; c.fillRect(bx, by, bw, bh);
+    // Legend / info inset
+    const bx = 12, by = 12, bw = 238, bh = 40;
+    c.fillStyle = 'rgba(248,239,218,0.93)'; c.fillRect(bx, by, bw, bh);
     c.strokeStyle = '#8b7149'; c.lineWidth = 0.9; c.strokeRect(bx, by, bw, bh);
-    c.font = '600 9px Cinzel, serif'; c.fillStyle = '#3b3021';
-    c.fillText(`Bruinen fall E→W  ${r0Label()}`, bx + 7, by + 11);
-    c.strokeStyle = '#2f7484'; c.lineWidth = 1.8;
-    c.beginPath();
-    MAP_RIVER.forEach((s, i) => {
-      const px = bx + 8 + (i / (MAP_RIVER.length - 1)) * (bw - 16);
-      const py = by + 36 - ((s.waterY - rNProfileY()) / (r0ProfileY() - rNProfileY())) * 18;
-      if (i === 0) c.moveTo(px, py); else c.lineTo(px, py);
-    });
-    c.stroke();
+    c.font = '600 10px Cinzel, serif'; c.fillStyle = '#3b3021';
+    c.fillText(scope === 'rivendell' ? 'Imladris Valley · North ↑' : 'Middle-earth Corridor · North ↑', bx + 8, by + 13);
+    c.font = '11px Cormorant Garamond, serif'; c.fillStyle = '#59432b';
+    c.fillText('◆ Camp  ● Liberated  Red line: Lava  ▬ Morannon', bx + 8, by + 30);
+
+    // Scale bar
+    const barWorld = scope === 'rivendell' ? 100 : scope === 'mordor' ? 100 : 300;
+    const barPx = barWorld * scale, sx = W - barPx - 26, sy = H - 18;
+    c.strokeStyle = '#3b2c1c'; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(sx, sy - 4); c.lineTo(sx, sy); c.lineTo(sx + barPx, sy); c.lineTo(sx + barPx, sy - 4); c.stroke();
+    c.font = '600 10px Cinzel, serif'; c.fillStyle = '#3b2c1c'; c.textAlign = 'center';
+    c.fillText(`${barWorld} m`, sx + barPx / 2, sy - 7);
+    c.textAlign = 'left';
   }
-  const [px,py] = project(pos.x,pos.z);
-  const dx = Math.sin(aragorn.yaw), dz = Math.cos(aragorn.yaw), s = W > 400 ? 8 : 5;
-  c.fillStyle = '#813e21'; c.strokeStyle = '#f7ebc9'; c.lineWidth = 1.2;
-  c.beginPath(); c.moveTo(px+dx*s,py+dz*s); c.lineTo(px-dx*s-dz*s*0.5,py-dz*s+dx*s*0.5); c.lineTo(px-dx*s+dz*s*0.5,py-dz*s-dx*s*0.5); c.closePath(); c.fill(); c.stroke();
-  c.strokeStyle = 'rgba(91,65,34,0.6)'; c.lineWidth = 1.5; c.strokeRect(1,1,W-2,H-2);
+
+  const [px, py] = project(pos.x, pos.z);
+  const dx = Math.sin(aragorn.yaw), dz = Math.cos(aragorn.yaw), s = W > 400 ? 9 : 6;
+  c.fillStyle = '#8d2f1c'; c.strokeStyle = '#f7ebc9'; c.lineWidth = 1.4;
+  c.beginPath(); c.moveTo(px + dx * s, py + dz * s); c.lineTo(px - dx * s - dz * s * 0.55, py - dz * s + dx * s * 0.55); c.lineTo(px - dx * s + dz * s * 0.55, py - dz * s - dx * s * 0.55); c.closePath(); c.fill(); c.stroke();
+  c.strokeStyle = 'rgba(91,65,34,0.6)'; c.lineWidth = 1.5; c.strokeRect(1, 1, W - 2, H - 2);
   c.restore();
 }
-const r0ProfileY = () => MAP_RIVER[0].waterY;
-const rNProfileY = () => MAP_RIVER[MAP_RIVER.length - 1].waterY;
-const r0Label = () => `${MAP_RIVER[0].waterY.toFixed(1)}m → ${MAP_RIVER[MAP_RIVER.length - 1].waterY.toFixed(1)}m`;
 
 function syncMusicBtn() {
   btnMusic.setAttribute('aria-pressed', audio.enabled ? 'true' : 'false');
@@ -896,10 +1336,24 @@ audioFileInput.addEventListener('change', async () => {
 });
 document.getElementById('btn-builtin').addEventListener('click', async () => {
   audio.setBuiltinMode();
-  document.getElementById('music-track-name').textContent = 'Track: Original elven harp & river echoes';
-  if (audio.enabled) await audio.setEnabled(true);
+  document.getElementById('music-track-name').textContent = audio.musicMode === 'mordor'
+    ? 'Track: Original Mordor war-drum & brass soundscape'
+    : 'Track: Original built-in score (elven & Mordor realms)';
+  if (!audio.enabled) await audio.setEnabled(true);
   syncMusicBtn();
 });
+
+const musicModeSel = document.getElementById('music-mode');
+if (musicModeSel) {
+  musicModeSel.addEventListener('change', () => {
+    audio.setMusicMode(musicModeSel.value);
+    document.getElementById('music-track-name').textContent = musicModeSel.value === 'mordor'
+      ? 'Track: Original Mordor war-drum & brass soundscape'
+      : musicModeSel.value === 'elven'
+        ? 'Track: Original elven harp, choir & river echoes'
+        : 'Track: Auto by realm (Elven Rivendell ↔ Mordor march)';
+  });
+}
 
 const STYLE_NAMES = ['Colour Pencil', 'Graphite Pencil', 'Line Art', 'Colour 3D'];
 function cycleStyle() {
@@ -979,21 +1433,38 @@ document.getElementById('btn-reset').addEventListener('click', () => {
 // -------------------------------------------------------------------------
 let dragging = false, panDragging = false, lastX = 0, lastY = 0, dragMoved = 0;
 
-canvas.addEventListener('contextmenu', (e) => { if (birdMode) e.preventDefault(); });
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerdown', (e) => {
-  if ((e.button !== 0 && !(birdMode && e.button === 2)) || mapDlg.open || helpDlg.open) return;
-  if (birdMode && e.button === 2) {
-    panDragging = true;
-    lastX = e.clientX; lastY = e.clientY;
-    canvas.setPointerCapture(e.pointerId);
-    return;
+  if (isAnyModalOpen()) return;
+  if (e.button !== 0 && e.button !== 2) return;
+  if (birdMode) {
+    if (e.button === 2) {
+      panDragging = true;
+      lastX = e.clientX; lastY = e.clientY;
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
   }
   musicPanel.classList.add('hidden');
   btnMusicMenu.setAttribute('aria-expanded', 'false');
-  if (document.pointerLockElement === canvas) {
-    if (aragorn.swordDrawn) aragorn.attack();
-    return;
+
+  if (!birdMode) {
+    if (e.button === 2) {
+      e.preventDefault();
+      combat.setBlock(true);
+      return;
+    }
+    if (e.shiftKey) {
+      combat.heavyAttack(camYaw);
+      return;
+    }
+    if (document.pointerLockElement === canvas) {
+      combat.lightAttack(camYaw);
+      return;
+    }
   }
+
+  if (e.button !== 0) return;
   dragging = true;
   lastX = e.clientX; lastY = e.clientY; dragMoved = 0;
   canvas.setPointerCapture(e.pointerId);
@@ -1008,8 +1479,7 @@ canvas.addEventListener('pointermove', (e) => {
       const speed = 0.1 * (birdDist / 160);
       birdTarget.x += (-Math.cos(birdYaw) * dx - Math.sin(birdYaw) * dy) * speed;
       birdTarget.z += (Math.sin(birdYaw) * dx - Math.cos(birdYaw) * dy) * speed;
-      birdTarget.x = THREE.MathUtils.clamp(birdTarget.x, -560, 560);
-      birdTarget.z = THREE.MathUtils.clamp(birdTarget.z, -560, 560);
+      clampBirdTargetBounds();
     } else {
       birdYaw -= dx * 0.005 * camSens;
       birdPitch = THREE.MathUtils.clamp(birdPitch - dy * 0.004 * camSens, 0.10, 1.47);
@@ -1027,6 +1497,7 @@ canvas.addEventListener('pointermove', (e) => {
 });
 
 canvas.addEventListener('pointerup', (e) => {
+  if (e.button === 2) combat.setBlock(false);
   if (panDragging) panDragging = false;
   if (dragging) {
     dragging = false;
@@ -1040,11 +1511,11 @@ canvas.addEventListener('pointerup', (e) => {
   try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
 });
 
-canvas.addEventListener('pointercancel', () => { dragging = false; panDragging = false; });
+canvas.addEventListener('pointercancel', () => { dragging = false; panDragging = false; combat.setBlock(false); });
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   if (birdMode) {
-    birdDist = THREE.MathUtils.clamp(birdDist * Math.exp(e.deltaY * 0.0011), 35, 950);
+    birdDist = THREE.MathUtils.clamp(birdDist * Math.exp(e.deltaY * 0.0011), 35, 1800);
     updateBirdCamera(0, true);
   } else {
     targetDist = Math.max(1.4, Math.min(26, targetDist * (1 + e.deltaY * 0.0011)));
@@ -1055,14 +1526,43 @@ const reticle = document.getElementById('reticle');
 document.addEventListener('pointerlockchange', () => {
   reticle.classList.toggle('on', document.pointerLockElement === canvas);
   keys.clear();
+  combat.setBlock(false);
 });
+
+document.querySelectorAll('[data-bird-preset]').forEach(btn => {
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    applyBirdPreset(btn.dataset.birdPreset, false);
+  });
+});
+const campRevisitBtn = document.getElementById('btn-camp-revisit');
+if (campRevisitBtn) {
+  campRevisitBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const st = combat.getHUDState();
+    const id = st.camp?.id || combat.lastLiberatedCamp?.id;
+    if (id && combat.revisitCamp(id)) showToast('Warband rekindled — prepare for battle · 敌军重整来袭！');
+  });
+}
+
+function dodgeDirectionFromInput() {
+  let ix = 0, iz = 0;
+  if (keys.has('KeyW') || keys.has('ArrowUp')) iz += 1;
+  if (keys.has('KeyS') || keys.has('ArrowDown')) iz -= 1;
+  if (keys.has('KeyD') || keys.has('ArrowRight')) ix += 1;
+  if (keys.has('KeyA') || keys.has('ArrowLeft')) ix -= 1;
+  if (ix === 0 && iz === 0) return [-Math.sin(camYaw), -Math.cos(camYaw)];
+  const l = Math.hypot(ix, iz); ix /= l; iz /= l;
+  const fx = -Math.sin(camYaw), fz = -Math.cos(camYaw), rx = Math.cos(camYaw), rz = -Math.sin(camYaw);
+  return [fx * iz + rx * ix, fz * iz + rz * ix];
+}
 
 window.addEventListener('keydown', (e) => {
   const tag = e.target?.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
   if (e.code === 'KeyM' && mapDlg.open) { mapDlg.close(); return; }
   if (e.code === 'KeyH' && helpDlg.open) { helpDlg.close(); return; }
-  if (mapDlg.open || helpDlg.open) return;
+  if (isAnyModalOpen()) return;
 
   if (!e.repeat) {
     switch (e.code) {
@@ -1074,15 +1574,39 @@ window.addEventListener('keydown', (e) => {
       case 'KeyH': openModal(helpDlg, document.getElementById('btn-help')); return;
       case 'KeyE': interact(); return;
       case 'KeyF': {
-        if (birdMode) return;
+        if (birdMode || combat.currentSwing) return;
         const drawn = aragorn.toggleSword();
-        document.getElementById('weapon-state').textContent = drawn ? 'Andúril drawn · Click or G' : 'Andúril sheathed';
+        document.getElementById('weapon-state').textContent = drawn ? 'Andúril drawn · G Combo' : 'Andúril sheathed';
         return;
       }
-      case 'KeyG': if (!birdMode) aragorn.attack(); return;
+      case 'KeyG':
+        e.preventDefault();
+        if (!birdMode) combat.lightAttack(camYaw);
+        return;
+      case 'KeyR':
+        e.preventDefault();
+        if (!birdMode) combat.heavyAttack(camYaw);
+        return;
+      case 'KeyX':
+      case 'AltLeft':
+        e.preventDefault();
+        if (!birdMode) {
+          const [dx, dz] = dodgeDirectionFromInput();
+          combat.tryDodge(dx, dz);
+        }
+        return;
+      case 'Tab':
+        e.preventDefault();
+        if (!birdMode) combat.toggleLockOn(camYaw);
+        return;
+      case 'Digit1': applyBirdPreset('imladris'); return;
+      case 'Digit2': applyBirdPreset('mordor_vista'); return;
+      case 'Digit3': applyBirdPreset('black_gate'); return;
+      case 'Digit4': applyBirdPreset('two_realms'); return;
       case 'KeyP': savePhoto(); return;
       case 'Escape':
         closeNpcDialog();
+        combat.setBlock(false);
         musicPanel.classList.add('hidden');
         btnMusicMenu.setAttribute('aria-expanded', 'false');
         return;
@@ -1097,7 +1621,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('keyup', (e) => keys.delete(e.code));
-window.addEventListener('blur', () => { keys.clear(); dragging = false; panDragging = false; });
+window.addEventListener('blur', () => { keys.clear(); dragging = false; panDragging = false; combat.setBlock(false); });
 window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -1256,16 +1780,81 @@ const MINI_LABEL_LAYOUT = (() => {
 })();
 
 function compassText() {
-  const fx = -Math.sin(camYaw), fz = -Math.cos(camYaw);
-  const ang = Math.atan2(fx, -fz) * 180 / Math.PI;
+  const vyaw = birdMode ? birdYaw : camYaw;
+  const fx = -Math.sin(vyaw), fz = -Math.cos(vyaw);
+  const deg = (((Math.atan2(fx, -fz) * 180 / Math.PI) % 360) + 360) % 360;
   const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
   const arrows = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'];
-  const idx = Math.round(((ang % 360) + 360) % 360 / 45) % 8;
-  return `${dirs[idx]} ${arrows[idx]}`;
+  const idx = Math.round(deg / 45) % 8;
+  return `${dirs[idx]} ${arrows[idx]} ${Math.round(deg)}°`;
+}
+
+let localAtlasCanvas = null, localAtlasView = null;
+
+function drawLocalRegionalMinimap() {
+  if (!localAtlasCanvas) {
+    localAtlasCanvas = document.createElement('canvas');
+    localAtlasCanvas.width = 1680; localAtlasCanvas.height = 1920;
+    drawWorldOverview(localAtlasCanvas, 'all');
+    localAtlasView = overviewView('all', localAtlasCanvas.width, localAtlasCanvas.height);
+  }
+  const av = localAtlasView, scale = av.scale;
+  const rx = birdMode ? birdTarget.x : pos.x, rz = birdMode ? birdTarget.z : pos.z;
+  const atlasPx = (wx) => localAtlasCanvas.width / 2 + (wx - av.cx) * scale;
+  const atlasPy = (wz) => localAtlasCanvas.height / 2 + (wz - av.cz) * scale;
+  const spanWorld = mordorDomainAt(rx, rz) || mordorAtmosphere(rx, rz).ash > 0.2 ? 560 : 680;
+  const sw = Math.min(localAtlasCanvas.width, spanWorld * scale);
+  const sh = Math.min(localAtlasCanvas.height, spanWorld * scale);
+  const sx = THREE.MathUtils.clamp(atlasPx(rx) - sw / 2, 0, localAtlasCanvas.width - sw);
+  const sy = THREE.MathUtils.clamp(atlasPy(rz) - sh / 2, 0, localAtlasCanvas.height - sh);
+  mctx.drawImage(localAtlasCanvas, sx, sy, sw, sh, 0, 0, miniCanvas.width, miniCanvas.height);
+  const toMini = (wx, wz) => [((atlasPx(wx) - sx) / sw) * miniCanvas.width, ((atlasPy(wz) - sy) / sh) * miniCanvas.height];
+
+  // Live camp markers & player heading cone on top of cached map
+  for (const camp of combat.camps) {
+    const [x, y] = toMini(camp.x, camp.z);
+    if (x < 0 || x > miniCanvas.width || y < 0 || y > miniCanvas.height) continue;
+    mctx.fillStyle = camp.state === 'liberated' ? '#2f7a46' : camp.state === 'guards_broken' ? '#d8962b' : '#a62618';
+    mctx.strokeStyle = '#fff2d2'; mctx.lineWidth = 1.3;
+    mctx.beginPath(); mctx.arc(x, y, 4.2, 0, Math.PI * 2); mctx.fill(); mctx.stroke();
+  }
+  const [px, py] = toMini(rx, rz);
+  const viewYaw = birdMode ? birdYaw : camYaw;
+  const fx = -Math.sin(viewYaw), fz = -Math.cos(viewYaw);
+  if (birdMode) {
+    const mr = document.getElementById('minimap-realm');
+    if (mr) mr.textContent = rx > 700 ? 'Mordor' : 'Wilderland';
+  }
+  mctx.strokeStyle = 'rgba(40,28,16,0.55)'; mctx.lineWidth = 1.2;
+  mctx.beginPath();
+  mctx.moveTo(px, py); mctx.lineTo(px + fx * 24 - fz * 11, py + fz * 24 + fx * 11);
+  mctx.moveTo(px, py); mctx.lineTo(px + fx * 24 + fz * 11, py + fz * 24 - fx * 11);
+  mctx.stroke();
+  const dx = birdMode ? -Math.sin(viewYaw) : Math.sin(aragorn.yaw), dz = birdMode ? -Math.cos(viewYaw) : Math.cos(aragorn.yaw);
+  mctx.fillStyle = birdMode ? '#2e6f8e' : '#7a3b18'; mctx.strokeStyle = '#fff4d6'; mctx.lineWidth = 1.5;
+  mctx.beginPath();
+  mctx.moveTo(px + dx * 8, py + dz * 8);
+  mctx.lineTo(px - dx * 5 - dz * 5, py - dz * 5 + dx * 5);
+  mctx.lineTo(px - dx * 5 + dz * 5, py - dz * 5 - dx * 5);
+  mctx.closePath(); mctx.fill(); mctx.stroke();
+  mctx.strokeStyle = '#3c2e1c'; mctx.lineWidth = 2; mctx.strokeRect(2, 2, miniCanvas.width - 4, miniCanvas.height - 4);
+}
+
+function updateMiniRealmTitle() {
+  const mr = document.getElementById('minimap-realm');
+  if (!mr) return;
+  const rx = birdMode ? birdTarget.x : pos.x, rz = birdMode ? birdTarget.z : pos.z;
+  const atm = mordorAtmosphere(rx, rz);
+  if (atm.morgul > 0.3) mr.textContent = 'Morgul Vale';
+  else if (atm.ash > 0.25 || (rx > 860 && rz > 760)) mr.textContent = 'Mordor';
+  else if (Math.hypot(rx, rz + 15) < 175) mr.textContent = 'Imladris';
+  else mr.textContent = 'Wilderland';
 }
 
 function drawMinimap() {
-  if (Math.hypot(pos.x, pos.z + 15) > 165) { drawWorldOverview(miniCanvas); return; }
+  const refX = birdMode ? birdTarget.x : pos.x, refZ = birdMode ? birdTarget.z : pos.z;
+  if (Math.hypot(refX, refZ + 15) >= 165) { drawLocalRegionalMinimap(); updateMiniRealmTitle(); return; }
+  updateMiniRealmTitle();
   mctx.drawImage(baseMap, 0, 0);
   mctx.strokeStyle = 'rgba(74,56,30,0.42)'; mctx.lineWidth = 0.8;
   for (const l of MINI_LABEL_LAYOUT) {
@@ -1293,7 +1882,8 @@ function drawMinimap() {
     mctx.fillText(l.text, l.x, ly);
   }
   const [px, py] = w2m(pos.x, pos.z);
-  const fx = -Math.sin(camYaw), fz = -Math.cos(camYaw);
+  const mYaw = birdMode ? birdYaw : camYaw;
+  const fx = -Math.sin(mYaw), fz = -Math.cos(mYaw);
   mctx.strokeStyle = 'rgba(50,35,20,0.5)'; mctx.lineWidth = 1.2;
   mctx.beginPath();
   mctx.moveTo(px, py); mctx.lineTo(px + fx * 18 - fz * 9, py + fz * 18 + fx * 9);
@@ -1317,41 +1907,173 @@ const posStateEl = document.getElementById('pos-state');
 const fpsStateEl = document.getElementById('fps-state');
 const compassLabel = document.getElementById('compass-label');
 
+const hpFillEl = document.getElementById('hp-fill'), hpChipEl = document.getElementById('hp-chip'), hpTextEl = document.getElementById('hp-text');
+const stamFillEl = document.getElementById('stam-fill'), stamTextEl = document.getElementById('stam-text');
+const campWidgetEl = document.getElementById('camp-widget'), campNameEl = document.getElementById('camp-name');
+const campStateEl = document.getElementById('camp-state'), campWaveEl = document.getElementById('camp-wave');
+const killCountEl = document.getElementById('kill-count'), runeCountEl = document.getElementById('rune-count');
+const bossWrapEl = document.getElementById('boss-bar-wrap'), bossNameEl = document.getElementById('boss-name'), bossFillEl = document.getElementById('boss-fill');
+const revisitBtnEl = document.getElementById('btn-camp-revisit'), vignetteEl = document.getElementById('damage-vignette');
+
 function updateHudText() {
-  posStateEl.textContent = `Explored ${visited.size}/${ZONES.length}`;
-  weaponStateEl.textContent = aragorn.swordDrawn ? 'Andúril drawn · Click or G' : 'Andúril sheathed';
+  posStateEl.textContent = `Explored ${visited.size}/${ALL_ZONES.length}` + (combat.kills > 0 ? ` · Felled ${combat.kills}` : '');
+  weaponStateEl.textContent = aragorn.swordDrawn ? 'Andúril · G Combo / R Heavy' : 'Andúril sheathed (F)';
   compassLabel.textContent = compassText();
 
-  const near = birdMode ? null : npcs.findNearest(pos, 3.9);
-  const poi = near || birdMode ? null : nearestPoi();
-  if (near) {
+  const st = combat.getHUDState();
+  const hpPct = THREE.MathUtils.clamp(st.hp / st.maxHp * 100, 0, 100);
+  if (hpFillEl) hpFillEl.style.width = `${hpPct}%`;
+  if (hpChipEl) hpChipEl.style.width = `${hpPct}%`;
+  if (hpTextEl) hpTextEl.textContent = `${Math.ceil(st.hp)} / ${st.maxHp}`;
+  if (stamFillEl) stamFillEl.style.width = `${THREE.MathUtils.clamp(st.stamina / st.maxStamina * 100, 0, 100)}%`;
+  if (stamTextEl) stamTextEl.textContent = `${Math.round(st.stamina)}`;
+
+  const mHere = mordorAtmosphere(pos.x, pos.z);
+  const showCamp = !!(st.camp || st.inCombat || st.boss || mHere.ash > 0.22 || mHere.morgul > 0.3);
+  if (campWidgetEl) campWidgetEl.classList.toggle('hidden', !showCamp);
+  if (showCamp) {
+    const c = st.camp;
+    if (campNameEl) campNameEl.textContent = c ? c.nameEn : (st.boss ? st.boss.nameEn : 'Skirmish in Mordor');
+    if (campStateEl) {
+      const state = c ? c.state : 'hostile';
+      campStateEl.className = 'camp-badge' + (state === 'liberated' ? ' liberated' : state === 'guards_broken' ? ' broken' : '');
+      campStateEl.textContent = state === 'liberated' ? 'Liberated · 已解放' : state === 'guards_broken' ? 'Guards Broken · 破营' : state === 'contested' ? 'Contested · 交战中' : 'Sauron’s Domain · 魔多疆域';
+    }
+    if (campWaveEl) campWaveEl.textContent = c && c.wave > 0 && c.state === 'contested' ? `Wave ${c.wave}/${c.totalWaves} · ${c.alive}` : '';
+    if (killCountEl) killCountEl.textContent = String(st.kills);
+    if (runeCountEl) runeCountEl.textContent = String(st.runes);
+    if (revisitBtnEl) revisitBtnEl.classList.toggle('hidden', !c?.canRevisit);
+  }
+  if (bossWrapEl) bossWrapEl.classList.toggle('hidden', !st.boss);
+  if (st.boss) {
+    if (bossNameEl) bossNameEl.textContent = `${st.boss.nameEn} · ${st.boss.nameZh || ''}`;
+    if (bossFillEl) bossFillEl.style.width = `${THREE.MathUtils.clamp(st.boss.hp / st.boss.maxHp * 100, 0, 100)}%`;
+  }
+  if (vignetteEl) {
+    const lowHp = st.hp < st.maxHp * 0.28 ? 0.42 : 0;
+    vignetteEl.style.opacity = String(Math.min(0.85, Math.max(combat.vignette || 0, lowHp)));
+  }
+
+  if (birdMode) updateBirdHintTitle();
+
+  const cPrompt = birdMode ? null : combat.getPrompt();
+  const near = birdMode || cPrompt || combat.inCombat ? null : npcs.findNearest(pos, 3.9);
+  const poi = near || birdMode || cPrompt ? null : nearestPoi();
+  if (cPrompt) {
+    interactPromptEl.textContent = cPrompt;
+    interactPromptEl.classList.remove('hidden');
+  } else if (near) {
     interactPromptEl.textContent = `E · Speak with ${near.nameEn}（交谈）`;
     interactPromptEl.classList.remove('hidden');
   } else if (poi) {
-    const names = { ring: 'Inspect the One Ring（查看魔戒）', narsil: 'Inspect Narsil（查看纳熙尔碎片）', forge: 'Inspect the Forge（查看锻造台）' };
-    interactPromptEl.textContent = `E · ${names[poi.kind]}`;
+    const legacyNames = { ring: 'Inspect the One Ring · 查看魔戒', narsil: 'Inspect Narsil · 查看纳熙尔碎片', forge: 'Inspect the Forge · 查看锻造台' };
+    interactPromptEl.textContent = `E · ${poi.label || legacyNames[poi.kind] || 'Inspect · 查看'}`;
     interactPromptEl.classList.remove('hidden');
   } else {
     interactPromptEl.classList.add('hidden');
   }
 }
 
-let zoneTimer = 0, hudTimer = 0, fpsAccum = 0, fpsFrames = 0, fpsValue = 60, lowFpsTime = 0, adapted = false;
+const cFogRiv = new THREE.Color(0xb9c9c7), cFogAsh = new THREE.Color(0x524049), cFogMarsh = new THREE.Color(0x5b7475), cFogMorg = new THREE.Color(0x4b6f5b);
+const cFogWork = new THREE.Color(), cHemiWork = new THREE.Color();
+const cHemiAsh = new THREE.Color(0xffc2aa), cGroundAsh = new THREE.Color(0x4e4458), cSunAsh = new THREE.Color(0xff9b62), cSkyFillAsh = new THREE.Color(0xb8d2f2);
+
+function updateAtmosphere(dt) {
+  const rx = birdMode ? birdTarget.x : pos.x, rz = birdMode ? birdTarget.z : pos.z;
+  const m = mordorAtmosphere(rx, rz);
+  if (atmosphereSnap || dt <= 0) {
+    curAsh = m.ash; curMarsh = m.marsh; curMorgul = m.morgul;
+    atmosphereSnap = false;
+  } else {
+    const k = Math.min(1, dt * 1.8);
+    curAsh += (m.ash - curAsh) * k;
+    curMarsh += (m.marsh - curMarsh) * k;
+    curMorgul += (m.morgul - curMorgul) * k;
+  }
+
+  cFogWork.copy(cFogRiv).lerp(cFogMarsh, Math.min(1, curMarsh * 0.85));
+  cFogWork.lerp(cFogMorg, Math.min(0.85, curMorgul * 0.8));
+  cFogWork.lerp(cFogAsh, curAsh);
+  scene.fog.color.copy(cFogWork);
+  scene.background.copy(cFogWork);
+  scene.fog.near = 260 + curAsh * 70 - curMarsh * 115;
+  scene.fog.far = 4600 - curAsh * 400 - curMarsh * 1650;
+
+  const skyU = world.landscape.skyUniforms;
+  if (skyU) {
+    skyU.uAsh.value = curAsh;
+    skyU.uMarsh.value = Math.max(curMarsh, curMorgul * 0.5);
+  }
+  hemi.color.copy(cHemiWork.setHex(0xfff5e0)).lerp(cHemiAsh, curAsh * 0.85);
+  hemi.groundColor.setHex(0x748d5e).lerp(cGroundAsh, curAsh);
+  hemi.intensity = 1.24 + curAsh * 0.14;
+  sun.color.setHex(0xffd9a3).lerp(cSunAsh, curAsh);
+  sun.intensity = 1.95 - curAsh * 0.78;
+  skyFill.color.setHex(0xdce9f5).lerp(cSkyFillAsh, curAsh);
+  skyFill.intensity = 0.42 + curAsh * 0.56;
+
+  sketch.uniforms.uAsh.value = curAsh;
+  sketch.uniforms.uMarsh.value = Math.max(curMarsh, curMorgul * 0.5);
+  aragorn.setBladeGlow(0.05 + curAsh * 0.62);
+  audio.setMordorMix(curAsh * (1 - curMorgul * 0.3));
+
+  const inRivShadowAnchor = !birdMode && Math.hypot(pos.x, pos.z + 15) < 150;
+  if (inRivShadowAnchor) {
+    sun.position.set(-85, 108, 72);
+    sun.target.position.set(0, 8, -12);
+  } else {
+    const fx = Math.round((birdMode ? birdTarget.x : pos.x) / 4) * 4;
+    const fy = Math.round((birdMode ? birdTarget.y : pos.y) / 4) * 4;
+    const fz = Math.round((birdMode ? birdTarget.z : pos.z) / 4) * 4;
+    sun.target.position.set(fx, fy, fz);
+    sun.position.set(fx - 85, fy + 100, fz + 84);
+  }
+  sun.target.updateMatrixWorld();
+}
+
+const distanceCulledMeshes = [];
+scene.updateMatrixWorld(true);
+scene.traverse((o) => {
+  if (!o.isMesh || !(o.userData.maxViewDistance > 0)) return;
+  if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
+  if (!o.geometry.boundingSphere) return;
+  const center = o.geometry.boundingSphere.center.clone().applyMatrix4(o.matrixWorld);
+  distanceCulledMeshes.push({ mesh: o, cx: center.x, cy: center.y, cz: center.z, r: o.geometry.boundingSphere.radius, maxD: o.userData.maxViewDistance });
+});
+
+function updateDistanceCulling() {
+  const cam = camera.position;
+  for (let i = 0; i < distanceCulledMeshes.length; i++) {
+    const c = distanceCulledMeshes[i];
+    const d = Math.hypot(cam.x - c.cx, (cam.y - c.cy) * 0.6, cam.z - c.cz) - c.r;
+    c.mesh.visible = d < c.maxD;
+  }
+}
+
+let zoneTimer = 0, hudTimer = 0, cullTimer = 0, fpsAccum = 0, fpsFrames = 0, fpsValue = 60, lowFpsTime = 0, adapted = false;
 let lastTime = performance.now(), simTime = 0, paused = false;
+
+function stepSimulation(dt, advanceNpcs = true) {
+  simTime += dt;
+  let rem = dt;
+  while (rem > 1e-5) { const h = Math.min(1 / 60, rem); stepPlayer(h); rem -= h; }
+  combat.update(dt, simTime, pos, camera, {
+    camYaw, birdMode, modalOpen: isAnyModalOpen(), dialogueOpen: !npcDialogEl.classList.contains('hidden'),
+  });
+  if (advanceNpcs) npcs.update(dt, simTime, pos, camera, window.innerWidth, window.innerHeight, false);
+}
 
 function frame(now) {
   if (paused) { lastTime = now; requestAnimationFrame(frame); return; }
   const rawDt = (now - lastTime) / 1000;
   lastTime = now;
   const dt = Math.min(0.25, Math.max(0.001, rawDt));
-  simTime += dt;
 
-  let rem = dt;
-  while (rem > 1e-5) { const h = Math.min(1 / 60, rem); stepPlayer(h); rem -= h; }
+  stepSimulation(dt, true);
+  updateAtmosphere(dt);
   updateCamera(Math.min(dt, 0.05), false);
 
-  world.update(simTime, dt, pos, camera);
-  npcs.update(dt, simTime, pos, camera, window.innerWidth, window.innerHeight, false);
+  world.update(simTime, dt, pos, camera, { birdMode });
 
   if (activeNpc && !npcDialogEl.classList.contains('hidden')) {
     dialogTimer -= dt;
@@ -1362,6 +2084,8 @@ function frame(now) {
   if (zoneTimer > 0.25) { zoneTimer = 0; updateZone(true); }
   waterProxTimer += dt;
   if (waterProxTimer > 0.12) { waterProxTimer = 0; updateWaterProximity(); }
+  cullTimer += dt;
+  if (cullTimer > 0.45) { cullTimer = 0; updateDistanceCulling(); }
 
   hudTimer += dt;
   if (hudTimer > 0.1) {
@@ -1408,31 +2132,51 @@ setQuality('high');
 requestAnimationFrame(frame);
 
 window.__RIVENDELL__ = {
-  THREE, scene, camera, renderer, sketch, physics, aragorn, pos, keys, zones: ZONES, npcs, audio, runeReveal, world,
+  THREE, scene, camera, renderer, sketch, physics, aragorn, pos, keys,
+  zones: ALL_ZONES, rivendellZones: ZONES, mordorZones: MORDOR_ZONES,
+  npcs, audio, runeReveal, world, combat,
   teleportById: (id) => {
-    const z = ZONES.find(zz => zz.id === id);
+    const z = ALL_ZONES.find(zz => zz.id === id);
     if (z) teleportToZone(z, false);
     return !!z;
   },
+  teleportToZone: (zoneOrId, reveal = true) => {
+    const z = typeof zoneOrId === 'string' ? ALL_ZONES.find(zz => zz.id === zoneOrId) : zoneOrId;
+    if (!z) return false;
+    teleportToZone(z, reveal);
+    return true;
+  },
+  setMapScope: (scope) => {
+    const btn = document.querySelector(`[data-map-scope="${scope}"]`);
+    if (!btn) return false;
+    btn.click();
+    return currentMapScope === scope;
+  },
+  applyBirdPreset,
+  getCombat: () => combat.getHUDState(),
   setCamera: (yaw, pitch, dist) => { camYaw = yaw; camPitch = pitch; if (dist) targetDist = dist; updateCamera(1, true); },
-  setPaused: (p) => { paused = p; },
+  setPaused: (p) => { paused = p; lastTime = performance.now(); },
   toggleBird,
   setQuality,
   getMapModel,
   drawMaps: () => { drawWorldOverview(); drawMinimap(); },
   setBirdCamera: (yaw = birdYaw, pitch = birdPitch, dist = birdDist, target = null) => {
     if (!birdMode) toggleBird(true);
-    birdYaw = yaw; birdPitch = THREE.MathUtils.clamp(pitch, 0.10, 1.47); birdDist = THREE.MathUtils.clamp(dist, 35, 950);
+    birdYaw = yaw; birdPitch = THREE.MathUtils.clamp(pitch, 0.10, 1.47); birdDist = THREE.MathUtils.clamp(dist, 35, 1800);
     if (target) birdTarget.set(target[0], target[1], target[2]);
+    clampBirdTargetBounds();
     updateBirdCamera(1, true);
   },
   renderNow: () => {
+    updateAtmosphere(0);
+    updateDistanceCulling();
     updateZone(false);
     drawMinimap();
     updateHudText();
     npcs.updateLabels(camera, window.innerWidth, window.innerHeight);
-    world.update(simTime, 0, pos, camera);
+    world.update(simTime, 0, pos, camera, { birdMode });
     fpsStateEl.textContent = `${fpsValue.toFixed(0)} fps`;
+    camera.updateMatrixWorld(true);
     sketch.render();
   },
   placeCamera: (playerArr, camArr, lookArr) => {
@@ -1443,6 +2187,8 @@ window.__RIVENDELL__ = {
     aragorn.root.rotation.y = aragorn.yaw;
     camera.position.set(camArr[0], camArr[1], camArr[2]);
     camera.lookAt(lookArr[0], lookArr[1], lookArr[2]);
+    atmosphereSnap = true;
+    updateAtmosphere(0);
     npcs.update(0.016, simTime, pos, camera, window.innerWidth, window.innerHeight, true);
     window.__RIVENDELL__.renderNow();
   },
@@ -1455,14 +2201,21 @@ window.__RIVENDELL__ = {
   closeDialog: closeNpcDialog,
   interact,
   step: (dt = 1 / 60, n = 1) => {
-    for (let i = 0; i < n; i++) { simTime += dt; stepPlayer(dt); npcs.update(dt, simTime, pos, camera, 1280, 720, true); }
+    for (let i = 0; i < n; i++) {
+      stepSimulation(dt, true);
+      updateAtmosphere(dt);
+      world.update(simTime, dt, pos, camera, { birdMode });
+    }
     updateCamera(dt, true);
     updateZone(false);
+    drawMinimap();
+    updateHudText();
   },
   getState: () => ({
     pos: [pos.x, pos.y, pos.z],
     zone: currentZone?.id || null,
     visited: visited.size,
+    zoneCount: ALL_ZONES.length,
     onGround, mode: sketch.mode, view: birdMode ? 'bird' : 'explore', transitioning: !!viewTransition, birdDist, birdYaw, birdPitch, music: audio.enabled,
     waterDistance: lastWaterDistance, ambienceGain: audio.ambBus?.gain?.value ?? 0,
     nearNpc: npcs.findNearest(pos, 3.9)?.id || null,
@@ -1476,5 +2229,14 @@ window.__RIVENDELL__ = {
     worldAreaKm2: Math.PI * world.landscape.stats.playableRadius ** 2 / 1000000,
     forestInstances: world.landscape.stats.forestInstances,
     exportSize: [Math.round(window.innerWidth * Math.sqrt(10)), Math.round(window.innerHeight * Math.sqrt(10))],
+    ash: curAsh, marsh: curMarsh, morgul: curMorgul, compass: compassText(), musicMode: audio.musicMode, mordorMix: audio.mordorMix,
+    morannonGate: world.mordor?.outerWorks?.gateState?.openAngle ?? 0,
+    baradGate: world.mordor?.fortresses?.baradGateState?.openAngle ?? 0,
+    combat: {
+      hp: combat.playerHp, maxHp: combat.playerMaxHp, stamina: combat.playerStamina,
+      kills: combat.kills, runes: combat.runes, score: combat.score, shieldsBroken: combat.shieldsBroken, parries: combat.parries,
+      enemies: combat.enemies.length, bricks: combat.bricks.length, projectiles: combat.projectiles.length,
+      camps: combat.camps.map(c => ({ id: c.id, state: c.state, wave: c.wave })),
+    },
   }),
 };

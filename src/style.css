@@ -3,7 +3,7 @@
   --f-title: 'Cinzel', 'STFangsong', 'FangSong', serif;
   --f-gothic: 'MedievalSharp', 'STKaiti', 'KaiTi', serif;
   --f-body: 'Cormorant Garamond', 'STFangsong', 'FangSong', 'STKaiti', serif;
-  --f-zh: 'STFangsong', 'FangSong', '仿宋', 'STKaiti', 'KaiTi', serif;
+  --f-zh: 'KaiTi', 'STKaiti', 'Kaiti SC', 'BiauKai', 'STFangsong', 'FangSong', 'Noto Serif SC', 'Songti SC', 'SimSun', serif;
   --gold: #e7c47a;
   --gold-bright: #ffe6a8;
   --gold-dim: rgba(216, 178, 99, 0.55);
@@ -855,4 +855,172 @@ dialog.modal.parchment {
   .controls-hint { display: none; }
   .minimap-wrap { transform: scale(0.8); transform-origin: bottom right; }
   .settings-grid { grid-template-columns: 1fr; }
+}
+
+/* ---- Mordor & Middle-earth combat / travel expansion ---- */
+.m-zh, .rune-sub, .npc-zh, .hint-zh { letter-spacing: 0.06em; }
+.brand-sub { letter-spacing: 0.08em; }
+
+.vitals-panel {
+  position: absolute;
+  left: 14px;
+  top: 196px;
+  width: 292px;
+  padding: 10px 13px 9px;
+  background: rgba(23, 19, 15, 0.80);
+  color: #efe3c8;
+  border: 1px solid rgba(231, 196, 122, 0.75);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3), inset 0 0 0 3px rgba(23, 20, 16, 0.95), inset 0 0 0 4px rgba(231, 196, 122, 0.28);
+  border-radius: 3px;
+  pointer-events: none;
+}
+.vitals-row { display: flex; align-items: center; gap: 10px; }
+.tree-medallion { width: 40px; height: 40px; flex: 0 0 40px; }
+.vitals-bars { flex: 1; min-width: 0; }
+.vital-track {
+  position: relative;
+  width: 100%;
+  height: 11px;
+  background: rgba(12, 9, 7, 0.92);
+  border: 1px solid rgba(200, 162, 92, 0.65);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.hp-chip {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 100%;
+  background: rgba(236, 190, 160, 0.72);
+  transition: width 0.55s ease 0.25s;
+}
+.hp-fill {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 100%;
+  background: linear-gradient(90deg, #7c1d17, #b43224, #cf4a2d);
+  transition: width 0.12s linear;
+}
+.stam-track { height: 7px; margin-top: 4px; border-color: rgba(177, 188, 124, 0.55); }
+.stam-fill {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 100%;
+  background: linear-gradient(90deg, #63733b, #9ba852);
+  transition: width 0.1s linear;
+}
+.vital-labels {
+  display: flex; justify-content: space-between;
+  font: 10.5px var(--f-title); color: #f2dfb8;
+  margin: 2px 0 1px; letter-spacing: 0.5px;
+}
+.stam-label { color: #cfd6ad; font-size: 9.5px; margin-bottom: 0; }
+.vital-hints {
+  margin-top: 7px; padding-top: 6px;
+  border-top: 1px solid rgba(231, 196, 122, 0.22);
+  font: 10px var(--f-title); color: #d7c59d; line-height: 1.75;
+}
+.vital-hints kbd { font-size: 9px; padding: 0 4px; }
+
+.camp-widget {
+  position: absolute;
+  right: 14px;
+  top: 112px;
+  width: 252px;
+  padding: 11px 14px 11px;
+  background: rgba(24, 18, 14, 0.82);
+  color: #efe3c8;
+  border: 1px solid rgba(219, 168, 90, 0.78);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32), inset 0 0 0 3px rgba(24, 18, 14, 0.95), inset 0 0 0 4px rgba(219, 168, 90, 0.24);
+  border-radius: 3px;
+  pointer-events: none;
+  text-align: center;
+}
+.camp-name {
+  font-family: var(--f-title); font-weight: 600; font-size: 14px;
+  color: #ffe2a4; letter-spacing: 0.8px; line-height: 1.25;
+}
+.camp-status-row {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  margin: 6px 0 5px; font: 11px var(--f-title);
+}
+.camp-badge {
+  padding: 1px 8px; border-radius: 10px;
+  border: 1px solid rgba(230, 120, 80, 0.7); color: #ffbe96; background: rgba(110, 28, 18, 0.5);
+}
+.camp-badge.liberated { border-color: rgba(170, 222, 160, 0.75); color: #dcffd2; background: rgba(28, 78, 42, 0.55); }
+.camp-badge.broken { border-color: rgba(245, 208, 112, 0.85); color: #ffe7a8; background: rgba(105, 76, 20, 0.6); }
+.camp-wave { color: #d8c49b; }
+.camp-counters { font: 11.5px var(--f-title); color: #ecd7ad; }
+.camp-counters strong { color: #ffe6a3; font-size: 13px; }
+.camp-sep { margin: 0 7px; color: #a88c56; }
+.camp-btn {
+  margin-top: 8px; width: 100%; padding: 5px 8px;
+  background: #efe0bf; color: #2e2114; border: 1px solid #b88c3e; border-radius: 2px;
+  font: 600 11px var(--f-title); cursor: pointer; pointer-events: auto;
+}
+.camp-btn:hover { background: #fff3d6; }
+.boss-bar-wrap { margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(231, 196, 122, 0.28); }
+.boss-name { font: 12px var(--f-title); color: #ffcf9e; margin-bottom: 4px; letter-spacing: 0.6px; }
+.boss-track { height: 9px; background: rgba(12, 8, 6, 0.9); border: 1px solid #b97338; border-radius: 2px; overflow: hidden; }
+.boss-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #6e1814, #c43820, #e0772d); transition: width 0.14s linear; }
+
+#damage-vignette {
+  position: fixed; inset: 0; pointer-events: none; z-index: 5;
+  opacity: 0;
+  background: radial-gradient(ellipse at center, rgba(120, 10, 6, 0) 52%, rgba(135, 16, 10, 0.55) 100%);
+  transition: opacity 0.22s linear;
+}
+
+#enemy-labels { z-index: 4; }
+
+.map-tab, .map-tabs { pointer-events: auto; }
+.map-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 6px; }
+.map-tab {
+  padding: 6px 14px; border-radius: 3px; cursor: pointer;
+  background: #eadcc0; color: #3a2b1b; border: 1.5px solid #4d3a23;
+  font: 600 13px var(--f-title); box-shadow: 2px 2px 0 rgba(77, 58, 35, 0.7);
+}
+.map-tab:hover { background: #fbf3df; }
+.map-tab.active { background: #3c2d1c; color: #f7dfa4; box-shadow: none; }
+.map-scale-note {
+  margin: 4px 0 8px; font-family: var(--f-zh); font-size: 12px; line-height: 1.5;
+  color: #5f4930; background: rgba(206, 180, 128, 0.22); padding: 6px 10px; border-left: 3px solid #8d6b37;
+}
+dialog.modal.parchment.wide-map { width: min(1120px, 95vw); max-height: 90vh; }
+.world-overview-wrap canvas { max-height: 43vh; width: auto; max-width: 100%; margin: 0 auto; }
+.map-item .m-tag {
+  display: inline-block; margin-top: 4px; margin-right: 5px; padding: 1px 6px;
+  font: 10px var(--f-title); border-radius: 8px; background: rgba(120, 92, 48, 0.16); color: #5d4424;
+}
+.map-item.realm-mordor { background: #f5e7d5; border-color: #5e2e20; }
+.map-item.realm-morgul { background: #e8efe3; border-color: #3d5b47; }
+
+#music-mode {
+  width: 100%; max-width: 220px; padding: 4px 8px;
+  background: rgba(25, 20, 14, 0.9); color: #f1dfb6;
+  border: 1px solid rgba(231, 196, 122, 0.65); border-radius: 3px;
+  font: 12px var(--f-body); cursor: pointer;
+}
+
+.bird-hint { min-width: 560px; pointer-events: none; }
+.bird-presets {
+  display: flex; justify-content: center; gap: 8px; flex-wrap: wrap;
+  margin: 9px 0 4px; pointer-events: auto;
+}
+.bird-preset-btn {
+  padding: 5px 12px; border-radius: 3px; cursor: pointer;
+  background: rgba(34, 26, 17, 0.88); color: #f6d999;
+  border: 1px solid rgba(231, 196, 122, 0.72);
+  font: 600 12px var(--f-title); letter-spacing: 0.5px;
+}
+.bird-preset-btn:hover, .bird-preset-btn.active { background: #e8c87c; color: #241a0d; }
+
+.hint-tiny { font-size: 10px; color: #bca87e; }
+
+@media (max-width: 1180px) {
+  .vitals-panel { width: 250px; top: 188px; }
+  .camp-widget { width: 222px; top: 118px; }
+  .bird-hint { min-width: 500px; }
+}
+.rune-lore { line-height: 1.4; font-size: clamp(12.5px, 1.2vw, 15px); }
+#hud.bird-view .vitals-panel, #hud.bird-view .camp-widget { display: none !important; }
+
+@media (max-width: 960px) {
+  .vitals-panel { top: 132px; width: 224px; padding: 8px 10px; }
+  .vital-hints { display: none; }
+  .camp-widget { top: 110px; width: 196px; padding: 8px 10px; }
 }
