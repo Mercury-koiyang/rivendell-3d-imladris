@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Rivendell · Imladris — Coloured Pencil 3D World</title>
+  <title>Rivendell &amp; Mordor · Middle-earth — Coloured Pencil 3D World</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%231b1813'/%3E%3Cpath d='M16 3 L19 12 L28 9 L21 16 L28 23 L19 20 L16 29 L13 20 L4 23 L11 16 L4 9 L13 12 Z' fill='none' stroke='%23e8c878' stroke-width='2'/%3E%3C/svg%3E" />
-  <script type="module" crossorigin src="./assets/index-B7amj17p.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-CBP2bHpg.css">
+  <script type="module" crossorigin src="./assets/index-BLyPz3f1.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-B2FsMndC.css">
 </head>
 <body>
   <div id="app" aria-label="Rivendell 3D coloured pencil world"></div>
@@ -29,9 +29,9 @@
 
   <div id="hud">
     <header class="brand-card" aria-label="Location">
-      <div class="brand-kicker">IMLADRIS · LAST HOMELY HOUSE EAST OF THE SEA</div>
-      <h1>Rivendell <span>Imladris</span></h1>
-      <div class="brand-sub">幽谷 · 瑞文戴尔（彩铅素描世界）</div>
+      <div class="brand-kicker" id="brand-kicker">IMLADRIS · LAST HOMELY HOUSE EAST OF THE SEA</div>
+      <h1 id="brand-title">Rivendell <span id="brand-realm">Imladris</span></h1>
+      <div class="brand-sub" id="brand-sub">幽谷 · 瑞文戴尔（彩铅素描世界）</div>
       <div class="zone-block">
         <div id="zone-name" class="zone-en">Forest Overlook</div>
         <div class="zone-zh-row">
@@ -41,6 +41,26 @@
         </div>
       </div>
     </header>
+
+    <section id="vitals-panel" class="vitals-panel" aria-label="Aragorn health and stamina">
+      <div class="vitals-row">
+        <svg class="tree-medallion" viewBox="0 0 40 40" aria-hidden="true">
+          <circle cx="20" cy="20" r="18" fill="rgba(24,18,12,0.85)" stroke="#d8b263" stroke-width="1.4" />
+          <path d="M20 33 V16 M20 22 L14 17 M20 22 L26 17 M20 18 L16 12 M20 18 L24 12 M20 15 V9 M13 18 L11 15 M27 18 L29 15" stroke="#efe6cf" stroke-width="1.5" fill="none" stroke-linecap="round" />
+          <path d="M15 34 H25" stroke="#d8b263" stroke-width="1.4" />
+        </svg>
+        <div class="vitals-bars">
+          <div class="vital-track hp-track"><div id="hp-chip" class="hp-chip"></div><div id="hp-fill" class="hp-fill"></div></div>
+          <div class="vital-labels"><span>HP · 生命</span><span id="hp-text">120 / 120</span></div>
+          <div class="vital-track stam-track"><div id="stam-fill" class="stam-fill"></div></div>
+          <div class="vital-labels stam-label"><span>Stamina · 耐力</span><span id="stam-text">100</span></div>
+        </div>
+      </div>
+      <div class="vital-hints">
+        <div><kbd>G</kbd>Combo <kbd>R</kbd>Heavy <kbd>RMB</kbd>Guard/Parry</div>
+        <div><kbd>X</kbd>Dodge <kbd>Tab</kbd>Lock <kbd>F</kbd>Sword</div>
+      </div>
+    </section>
 
     <div class="toolbar" role="toolbar" aria-label="World settings">
       <button id="btn-music" class="hud-btn" type="button" aria-pressed="false" title="开关背景音乐 Toggle music (B)">♪ Music: Off</button>
@@ -57,6 +77,14 @@
       <label class="field-row" for="music-vol">
         <span>Volume · 音量</span>
         <input id="music-vol" type="range" min="0" max="100" value="65" />
+      </label>
+      <label class="field-row" for="music-mode">
+        <span>Score · 配乐风格</span>
+        <select id="music-mode">
+          <option value="auto">Auto by realm · 随地域切换</option>
+          <option value="elven">Elven score · 精灵竖琴</option>
+          <option value="mordor">Mordor score · 魔多战鼓</option>
+        </select>
       </label>
       <button id="btn-audio-file" class="gold-btn" type="button">Import local LOTR soundtrack…</button>
       <input id="audio-file" type="file" accept="audio/*" hidden />
@@ -77,25 +105,51 @@
     </section>
 
     <div class="controls-hint" aria-label="Controls summary">
-      <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Move &nbsp; <kbd>Shift</kbd> Run &nbsp; <kbd>Space</kbd> Jump</div>
-      <div>Drag to look / click to lock &nbsp; · &nbsp; Wheel zoom</div>
-      <div><kbd>F</kbd> Sword &nbsp; <kbd>G</kbd> Strike &nbsp; <kbd>E</kbd> Speak / Inspect</div>
-      <div><kbd>M</kbd> Map &nbsp; <kbd>B</kbd> Music &nbsp; <kbd>V</kbd> Style &nbsp; <kbd>P</kbd> Sketch</div>
-      <div class="hint-zh">移动 · 视角 · 跳跃 · 拔剑 · 交谈 · 地图 · 配乐 · 画风 · 存画</div>
+      <div><kbd>W A S D</kbd> Move &nbsp; <kbd>Shift</kbd> Run &nbsp; <kbd>Space</kbd> Jump</div>
+      <div><kbd>G</kbd>/<kbd>LMB*</kbd> Combo &nbsp; <kbd>R</kbd> Heavy &nbsp; <kbd>RMB</kbd> Guard/Parry &nbsp; <kbd>X</kbd> Dodge</div>
+      <div><kbd>F</kbd> Sword &nbsp; <kbd>Tab</kbd> Lock &nbsp; <kbd>E</kbd> Speak / Act &nbsp; <span class="hint-tiny">*LMB locked</span></div>
+      <div><kbd>M</kbd> Map &nbsp; <kbd>C</kbd> Bird &nbsp; <kbd>B</kbd> Music &nbsp; <kbd>V</kbd> Style &nbsp; <kbd>P</kbd> 10× PNG</div>
+      <div class="hint-zh">移动疾跑 · 三连击 · 重击破盾 · 右键格挡弹反 · X 翻滚 · 地图传送 · 鸟瞰</div>
     </div>
 
+    <section id="camp-widget" class="camp-widget hidden" aria-label="Battle and camp status">
+      <div id="camp-name" class="camp-name">Mordor Host</div>
+      <div class="camp-status-row">
+        <span id="camp-state" class="camp-badge">Occupied</span>
+        <span id="camp-wave" class="camp-wave"></span>
+      </div>
+      <div class="camp-counters">
+        <span>Orcs Felled <strong id="kill-count">0</strong></span>
+        <span class="camp-sep">·</span>
+        <span>Runes <strong id="rune-count">0</strong></span>
+      </div>
+      <div id="boss-bar-wrap" class="boss-bar-wrap hidden">
+        <div id="boss-name" class="boss-name">Captain</div>
+        <div class="boss-track"><div id="boss-fill" class="boss-fill"></div></div>
+      </div>
+      <button id="btn-camp-revisit" class="camp-btn hidden" type="button">Rekindle Warband · 再战一波</button>
+    </section>
+
     <div class="minimap-wrap">
-      <div class="minimap-title">Imladris · <span id="compass-label">N ↑</span></div>
-      <canvas id="minimap" width="230" height="230" role="img" aria-label="Map of Rivendell with player position"></canvas>
+      <div class="minimap-title"><span id="minimap-realm">Imladris</span> · <span id="compass-label">N ↑ 0°</span></div>
+      <canvas id="minimap" width="230" height="230" role="img" aria-label="Parchment map with player position"></canvas>
     </div>
 
     <div id="bird-hint" class="bird-hint hidden" role="status">
-      <strong>The Valley of Imladris</strong><span>电影式鸟瞰 · CINEMATIC OVERLOOK</span>
+      <strong id="bird-title">The Valley of Imladris</strong><span id="bird-subtitle">电影式鸟瞰 · CINEMATIC OVERLOOK</span>
       <div><kbd>Drag</kbd> Orbit &nbsp; <kbd>Wheel</kbd> Zoom &nbsp; <kbd>W A S D</kbd> Pan &nbsp; <kbd>C</kbd> Return</div>
-      <small>拖动环绕 · 滚轮缩放 · 右键拖动平移 · C 返回阿拉贡</small>
+      <div class="bird-presets" role="group" aria-label="Cinematic bird presets">
+        <button type="button" class="bird-preset-btn" data-bird-preset="imladris" title="瑞文戴尔电影全景 Imladris film vista">Imladris</button>
+        <button type="button" class="bird-preset-btn" data-bird-preset="mordor_vista" title="魔多电影全景：巴拉督尔与奥洛都因 Mordor film vista">Mordor Vista</button>
+        <button type="button" class="bird-preset-btn" data-bird-preset="black_gate" title="魔多黑门正景 Black Gate">Black Gate</button>
+        <button type="button" class="bird-preset-btn" data-bird-preset="two_realms" title="双境全景：瑞文戴尔西北与魔多东南 Two Realms">Two Realms</button>
+      </div>
+      <small>拖动环绕 · 滚轮缩放 · 右键平移 · 数字键 1–4 切换预设 · C 返回阿拉贡</small>
     </div>
 
     <div id="interact-prompt" class="interact-prompt hidden"></div>
+
+    <div id="damage-vignette" aria-hidden="true"></div>
 
     <div id="status-bar" class="status-bar">
       <span id="weapon-state">Andúril sheathed</span>
@@ -108,18 +162,24 @@
     <div id="reticle" aria-hidden="true"></div>
   </div>
 
-  <dialog id="map-modal" class="modal parchment" aria-labelledby="map-title">
+  <dialog id="map-modal" class="modal parchment wide-map" aria-labelledby="map-title">
     <div class="modal-head">
       <div>
-        <h2 id="map-title">Map of Rivendell</h2>
-        <p class="modal-sub">瑞文戴尔全图传送 · 山谷、高花园与书室均可步行探索</p>
+        <h2 id="map-title">Map of Middle-earth · 行旅图</h2>
+        <p class="modal-sub">瑞文戴尔与东南魔多全图传送 · 双境均可步行探索</p>
       </div>
       <button class="close-btn" type="button" data-close="map-modal" aria-label="Close map">✕</button>
     </div>
-    <p class="modal-intro">Destinations combine film observation, book derivation and reconstruction choices, labelled on every card and rune. River, tributaries and pools are drawn from the shared watercourse graph; click any listed destination to travel.</p>
+    <p class="modal-intro">Destinations combine film observation, book derivation and reconstruction choices, labelled on every card and rune. Click any card to travel.</p>
+    <div class="map-tabs" role="tablist" aria-label="Map view scope">
+      <button type="button" class="map-tab active" data-map-scope="all" role="tab" aria-selected="true">All Lands · 双境全图</button>
+      <button type="button" class="map-tab" data-map-scope="rivendell" role="tab" aria-selected="false">Imladris · 瑞文戴尔</button>
+      <button type="button" class="map-tab" data-map-scope="mordor" role="tab" aria-selected="false">Mordor · 魔多</button>
+    </div>
+    <p class="map-scale-note">Compressed map scale · Mordor lies SE (~135°) of Rivendell · Canon hundreds of leagues compressed into a continuous walkable corridor · Red diamonds = hostile camps, gold = guards broken, green circles = liberated White Tree camps.</p>
     <figure class="world-overview-wrap">
-      <canvas id="world-overview" width="720" height="480" role="img" aria-label="Expanded Rivendell valley overview with terrain, river, paths, destinations and player position"></canvas>
-      <figcaption>THE EXPANDED VALLEY · 520 m explorable radius · 0.85 km² <span>十倍可探索面积 · 实地形总览</span></figcaption>
+      <canvas id="world-overview" width="960" height="640" role="img" aria-label="Middle-earth corridor overview with terrain, rivers, lava, fortresses, camps, destinations and player position"></canvas>
+      <figcaption id="overview-caption">MIDDLE-EARTH CORRIDOR · COMPRESSED SCALE · RIVENDELL NW → MORDOR SE (~135°) <span>压缩比例连续地图 · 所有卡片标明出处与重建依据</span></figcaption>
     </figure>
     <div id="map-list" class="map-list"></div>
   </dialog>
@@ -154,15 +214,16 @@
     <ul class="help-list">
       <li><kbd>W A S D</kbd> move, <kbd>Shift</kbd> run, <kbd>Space</kbd> jump — 移动、疾跑、跳跃。</li>
       <li>Drag left mouse to orbit, or click view to lock pointer (<kbd>Esc</kbd> releases); scroll wheel to zoom — 拖动转视角，滚轮缩放。</li>
-      <li><kbd>E</kbd> speak to nearby Elves or inspect lore objects (the One Ring, Narsil shards) — 与 NPC 交谈或查看圣物。</li>
-      <li><kbd>F</kbd> draw / sheathe Andúril, <kbd>G</kbd> or left-click strike — 拔剑与挥剑。</li>
+      <li><kbd>E</kbd> speak to nearby Elves, inspect lore objects (One Ring, Narsil, Palantír), toggle Black Gates, destroy fallen camps’ Red Eye standards or rest at liberated camps — 交谈、查看圣物、开关黑门、摧毁魔眼旗帜或营地休整。</li>
+      <li><kbd>F</kbd> draw / sheathe Andúril. <kbd>G</kbd> (or left-click when pointer locked) chains a 3-hit combo; <kbd>R</kbd> heavy cleave breaks shields; hold <kbd>RMB</kbd> to block, tap <kbd>RMB</kbd> just before impact to parry; <kbd>X</kbd> dodge-rolls with invulnerability frames; <kbd>Tab</kbd> toggles lock-on — 三连击、重击破盾、格挡弹反、翻滚闪避与锁定。Mordor orcs burst into harmless LEGO bricks, no gore.</li>
+      <li><kbd>M</kbd> map has three region tabs (All Lands / Imladris / Mordor). Mordor lies south-east (~135° bearing) of Rivendell on a continuous walkable corridor: Misty Saddle → Brown Lands → Emyn Muil → Dead Marshes → Dagorlad → Black Gate → Udûn → Isenmouthe → Gorgoroth, plus a western branch to Minas Morgul and Cirith Ungol. Liberated camps become respawn havens — 魔多在瑞文戴尔东南约 135°，可沿走廊徒步或地图传送，解放营地后作为重生点。</li>
       <li><kbd>C</kbd> cinematic bird view: drag to orbit, scroll to zoom, <kbd>W A S D</kbd> or right-drag to pan; <kbd>C</kbd> returns to Aragorn — 鸟瞰、环绕、缩放与平移。</li>
       <li><kbd>Q</kbd> High / Ultra 10× pixel sampling / Balanced. Ultra uses 4× MSAA; <kbd>P</kbd> renders a PNG at 10× the native pixel count — 高清、10倍超清采样与流畅模式，保存十倍像素画稿。</li>
       <li><kbd>B</kbd> music toggle, <kbd>V</kbd> cycle Colour Pencil → Graphite → Line Art → Colour 3D, <kbd>M</kbd> map, <kbd>H</kbd> settings.</li>
     </ul>
     <div class="modal-actions">
       <button id="btn-photo" class="ink-btn" type="button">Save 10× sketch PNG (P)</button>
-      <button id="btn-reset" class="ink-btn" type="button">Return to Overlook</button>
+      <button id="btn-reset" class="ink-btn" type="button">Return to Rivendell Overlook</button>
     </div>
   </dialog>
 
