@@ -6,6 +6,7 @@ import { buildElvenTower, TOWER_LEVELS } from './tower.js';
 import { BOOK_SPACES, buildBookInteriors } from './interiors.js';
 import { buildMordorTerrain } from './mordor-terrain.js';
 import { createMordorMaterials } from './mordor-materials.js';
+import { buildMinasTirithWorld } from './minas-tirith-world.js';
 import { buildMordorOuterWorks } from './mordor-gate.js';
 import { buildMordorFortresses } from './mordor-fortresses.js';
 import {
@@ -1307,6 +1308,12 @@ export function buildWorld(scene, M, physics, T = null) {
   landscape.mordorTerrain = mordorTerrain;
   landscape.stats.mordorTerrain = mordorTerrain.stats;
   const mordorMats = createMordorMaterials(mordorTex);
+  const minasTirith = buildMinasTirithWorld(scene, M, {
+    ...mordorTex, __legacyAxes: landscape.legacyAxes,
+    __mordorSampler: mordorTerrain.sampler, __legacySampler: landscape.legacySampler,
+  }, physics, mordorMats);
+  landscape.setMinasTirithSampler(minasTirith.sampler);
+  landscape.stats.minasTirith = minasTirith.stats;
   const mordorOuterWorks = buildMordorOuterWorks(scene, M, mordorTex, physics, mordorMats);
   const mordorFortresses = buildMordorFortresses(scene, M, mordorTex, physics, mordorMats);
   const mordorLightCandidates = [...(mordorOuterWorks.lights || []), ...(mordorFortresses.lights || [])];
@@ -2260,6 +2267,7 @@ export function buildWorld(scene, M, physics, T = null) {
     mordorTerrain.update(t, dt, camera ? camera.position : playerPos);
     mordorOuterWorks.update(t, dt, playerPos, bird, null);
     mordorFortresses.update(t, dt, playerPos, bird);
+    minasTirith.update(t, dt, playerPos, bird);
     mordorLightTimer -= dt;
     if (mordorLightTimer <= 0) {
       mordorLightTimer = 0.4;
@@ -2326,10 +2334,12 @@ export function buildWorld(scene, M, physics, T = null) {
     { id: 'forge', kind: 'forge', pos: new V3(57.8, 3.4, -0.5), radius: 3.0, label: 'Inspect the Elven Forge · 查看精灵锻造坊' },
     ...(mordorOuterWorks.interactables || []),
     ...(mordorFortresses.interactables || []),
+    ...(minasTirith.interactables || []),
   ];
 
   return {
     update, clearOfBuildings, zones: ZONES, interactables, landscape, details,
+    gondor: minasTirith,
     mordor: {
       terrain: mordorTerrain,
       outerWorks: mordorOuterWorks,

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SpatialBatcher, buildInstancedBuckets, compose } from './batcher.js';
 import { applyRockTriplanar } from './geology.js';
+import { MINAS_TIRITH_RECT, inMinasTirithRect, GONDOR_EAST_LINK } from './minas-tirith-geo.js';
 import {
   MORDOR_RECT, ORODRUIN, BARAD_DUR, MORANNON, ISENMOUTHE, MINAS_MORGUL, CIRITH_UNGOL, SAMMATH,
   MORGUL_BRIDGE, SHELOB_LAIR, NURNEN_OVERLOOK, nurnenLake, CAMPS, SPECIAL_SPAWNS,
@@ -179,6 +180,8 @@ function inNurnenLake(x, z, pad = 1) {
 }
 
 export function isClearForMordorProp(x, z, coreMargin = 10, propHeight = 0) {
+  if (inMinasTirithRect(x, z, 16)) return false;
+  if (distToPolylineXZ(x, z, GONDOR_EAST_LINK) <= coreMargin + 4) return false;
   if (x <= MORDOR_RECT.x0 + 20 || x >= MORDOR_RECT.x1 - 40 || z <= MORDOR_RECT.z0 + 20 || z >= MORDOR_RECT.z1 - 40) return false;
   if (trailClearanceAt(x, z).d <= coreMargin) return false;
   for (const pts of BUILT_RAMPS) if (distToPolylineXZ(x, z, pts) <= coreMargin + 3) return false;
@@ -762,7 +765,7 @@ export function buildMordorTerrain(scene, M, T, physics, legacySampler, legacyAx
       const ixA = xCuts[cx], ixB = xCuts[cx + 1], izA = zCuts[cz], izB = zCuts[cz + 1];
       const w = ixB - ixA + 1, h = izB - izA + 1;
       const pos = new Float32Array(w * h * 3), col = new Float32Array(w * h * 3), nor = new Float32Array(w * h * 3), uv = new Float32Array(w * h * 2);
-      const idx = new Uint32Array((w - 1) * (h - 1) * 6);
+      const idxArr = [];
       let p = 0, q = 0, ii = 0;
       for (let iz = izA; iz <= izB; iz++) {
         for (let ix = ixA; ix <= ixB; ix++) {
@@ -774,19 +777,25 @@ export function buildMordorTerrain(scene, M, T, physics, legacySampler, legacyAx
           p += 3;
         }
       }
+      let emittedQuads = 0;
       for (let iz = 0; iz < h - 1; iz++) {
+        const globalZ = izA + iz;
         for (let ix = 0; ix < w - 1; ix++) {
+          const globalX = ixA + ix;
+          const qcx = 0.5 * (X[globalX] + X[globalX + 1]), qcz = 0.5 * (Z[globalZ] + Z[globalZ + 1]);
+          if (inMinasTirithRect(qcx, qcz)) continue;
           const a = iz * w + ix, b = a + 1, c = a + w, d = c + 1;
-          idx[ii++] = a; idx[ii++] = c; idx[ii++] = b;
-          idx[ii++] = b; idx[ii++] = c; idx[ii++] = d;
+          idxArr.push(a, c, b, b, c, d);
+          emittedQuads++;
         }
       }
+      void ii;
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
       geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
       geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
       geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-      geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      geo.setIndex(new THREE.BufferAttribute(new Uint32Array(idxArr), 1));
       geo.computeBoundingSphere();
       const mesh = new THREE.Mesh(geo, M.ground);
       mesh.name = `Mordor terrain chunk ${cz}_${cx}`;
@@ -794,7 +803,7 @@ export function buildMordorTerrain(scene, M, T, physics, legacySampler, legacyAx
       mesh.receiveShadow = true;
       terrainGroup.add(mesh);
       chunkCount++;
-      terrainTriangles += (w - 1) * (h - 1) * 2;
+      terrainTriangles += emittedQuads * 2;
     }
   }
 

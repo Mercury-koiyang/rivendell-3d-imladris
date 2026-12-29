@@ -42,7 +42,12 @@
       </div>
     </header>
 
-    <section id="vitals-panel" class="vitals-panel" aria-label="Aragorn health and stamina">
+    <section id="vitals-panel" class="vitals-panel" aria-label="Hero health, stamina and party">
+      <div class="hero-title-row">
+        <span id="hero-name-label" class="hero-name-label">Aragorn</span>
+        <span id="hero-role-label" class="hero-role-label">Ranger of the North · 游侠</span>
+        <span id="regen-tag" class="regen-tag" title="Passive regeneration: 3% max HP per second · 每秒按最大生命 3% 自动回血">+3%/s ↑</span>
+      </div>
       <div class="vitals-row">
         <svg class="tree-medallion" viewBox="0 0 40 40" aria-hidden="true">
           <circle cx="20" cy="20" r="18" fill="rgba(24,18,12,0.85)" stroke="#d8b263" stroke-width="1.4" />
@@ -51,15 +56,26 @@
         </svg>
         <div class="vitals-bars">
           <div class="vital-track hp-track"><div id="hp-chip" class="hp-chip"></div><div id="hp-fill" class="hp-fill"></div></div>
-          <div class="vital-labels"><span>HP · 生命</span><span id="hp-text">120 / 120</span></div>
+          <div class="vital-labels"><span id="hp-caption">HP · 生命</span><span id="hp-text">120 / 120</span></div>
           <div class="vital-track stam-track"><div id="stam-fill" class="stam-fill"></div></div>
-          <div class="vital-labels stam-label"><span>Stamina · 耐力</span><span id="stam-text">100</span></div>
+          <div class="vital-labels stam-label"><span id="stam-caption">Stamina · 耐力</span><span id="stam-text">100</span></div>
         </div>
       </div>
-      <div class="vital-hints">
-        <div><kbd>G</kbd>Combo <kbd>R</kbd>Heavy <kbd>RMB</kbd>Guard/Parry</div>
-        <div><kbd>X</kbd>Dodge <kbd>Tab</kbd>Lock <kbd>F</kbd>Sword</div>
+      <div id="ally-strip" class="ally-strip hidden">
+        <div class="vital-labels ally-labels"><span id="ally-name">Gandalf · 同伴 AI</span><span id="ally-hp-text">130 / 130</span></div>
+        <div class="vital-track ally-hp-track"><div id="ally-hp-fill" class="ally-hp-fill"></div></div>
       </div>
+      <div class="party-btns">
+        <button id="btn-hero-switch" class="party-btn" type="button" title="Switch between Aragorn and Gandalf (K) · 切换阿拉贡/甘道夫">Hero: Gandalf <kbd>K</kbd></button>
+        <button id="btn-duo-mode" class="party-btn" type="button" aria-pressed="false" title="Duo Co-op: both heroes fight together (Y) · 双人并肩作战">Duo <kbd>Y</kbd></button>
+        <button id="btn-p2-human" class="party-btn" type="button" aria-pressed="false" title="Local 2P keyboard for second hero (J) · 本机双人键位">P2: AI <kbd>J</kbd></button>
+      </div>
+      <div class="vital-hints" id="vital-hints">
+        <div id="hint-line-1"><kbd>G</kbd>Combo <kbd>R</kbd>Heavy <kbd>RMB</kbd>Guard/Parry</div>
+        <div id="hint-line-2"><kbd>X</kbd>Dodge <kbd>Tab</kbd>Lock <kbd>F</kbd>Sword</div>
+        <div id="hint-p2-line" class="hidden"><kbd>↑↓←→</kbd>P2 Move <kbd>Enter</kbd>Atk <kbd>RShift</kbd>Magic/Heavy</div>
+      </div>
+      <div id="heal-float" class="heal-float" aria-hidden="true"></div>
     </section>
 
     <div class="toolbar" role="toolbar" aria-label="World settings">
@@ -84,13 +100,14 @@
           <option value="auto">Auto by realm · 随地域切换</option>
           <option value="elven">Elven score · 精灵竖琴</option>
           <option value="mordor">Mordor score · 魔多战鼓</option>
+          <option value="gondor">Gondor horns · 刚铎号角</option>
         </select>
       </label>
       <button id="btn-audio-file" class="gold-btn" type="button">Import local LOTR soundtrack…</button>
       <input id="audio-file" type="file" accept="audio/*" hidden />
       <p class="small-note">Built-in score is an original Web Audio elven harp, choir &amp; river soundscape. To hear Howard Shore’s score, import your own mp3/ogg file above.<br />内置为原创合成配乐（避免版权问题），也可导入你本地收藏的原声文件循环播放。</p>
       <div id="music-track-name" class="track-name">Track: Original elven harp &amp; river echoes</div>
-      <button id="btn-builtin" class="gold-btn" type="button">Use built-in elven score</button>
+      <button id="btn-builtin" class="gold-btn" type="button">Use built-in score · 内置配乐</button>
     </section>
 
     <section id="npc-dialog" class="npc-dialog hidden" role="status" aria-live="polite" aria-label="Conversation">
@@ -143,13 +160,15 @@
         <button type="button" class="bird-preset-btn" data-bird-preset="mordor_vista" title="魔多电影全景：巴拉督尔与奥洛都因 Mordor film vista">Mordor Vista</button>
         <button type="button" class="bird-preset-btn" data-bird-preset="black_gate" title="魔多黑门正景 Black Gate">Black Gate</button>
         <button type="button" class="bird-preset-btn" data-bird-preset="two_realms" title="双境全景：瑞文戴尔西北与魔多东南 Two Realms">Two Realms</button>
+        <button type="button" class="bird-preset-btn" data-bird-preset="minas_tirith" title="米那斯提利斯白城全景 Minas Tirith White City">Minas Tirith</button>
       </div>
-      <small>拖动环绕 · 滚轮缩放 · 右键平移 · 数字键 1–4 切换预设 · C 返回阿拉贡</small>
+      <small>拖动环绕 · 滚轮缩放 · 右键平移 · 数字键 1–5 切换预设 · C 返回探索</small>
     </div>
 
     <div id="interact-prompt" class="interact-prompt hidden"></div>
 
     <div id="damage-vignette" aria-hidden="true"></div>
+    <div id="heal-vignette" aria-hidden="true"></div>
 
     <div id="status-bar" class="status-bar">
       <span id="weapon-state">Andúril sheathed</span>
@@ -175,6 +194,7 @@
       <button type="button" class="map-tab active" data-map-scope="all" role="tab" aria-selected="true">All Lands · 双境全图</button>
       <button type="button" class="map-tab" data-map-scope="rivendell" role="tab" aria-selected="false">Imladris · 瑞文戴尔</button>
       <button type="button" class="map-tab" data-map-scope="mordor" role="tab" aria-selected="false">Mordor · 魔多</button>
+      <button type="button" class="map-tab" data-map-scope="gondor" role="tab" aria-selected="false">Gondor · 刚铎白城</button>
     </div>
     <p class="map-scale-note">Compressed map scale · Mordor lies SE (~135°) of Rivendell · Canon hundreds of leagues compressed into a continuous walkable corridor · Red diamonds = hostile camps, gold = guards broken, green circles = liberated White Tree camps.</p>
     <figure class="world-overview-wrap">
@@ -219,7 +239,11 @@
       <li><kbd>M</kbd> map has three region tabs (All Lands / Imladris / Mordor). Mordor lies south-east (~135° bearing) of Rivendell on a continuous walkable corridor: Misty Saddle → Brown Lands → Emyn Muil → Dead Marshes → Dagorlad → Black Gate → Udûn → Isenmouthe → Gorgoroth, plus a western branch to Minas Morgul and Cirith Ungol. Liberated camps become respawn havens — 魔多在瑞文戴尔东南约 135°，可沿走廊徒步或地图传送，解放营地后作为重生点。</li>
       <li><kbd>C</kbd> cinematic bird view: drag to orbit, scroll to zoom, <kbd>W A S D</kbd> or right-drag to pan; <kbd>C</kbd> returns to Aragorn — 鸟瞰、环绕、缩放与平移。</li>
       <li><kbd>Q</kbd> High / Ultra 10× pixel sampling / Balanced. Ultra uses 4× MSAA; <kbd>P</kbd> renders a PNG at 10× the native pixel count — 高清、10倍超清采样与流畅模式，保存十倍像素画稿。</li>
-      <li><kbd>B</kbd> music toggle, <kbd>V</kbd> cycle Colour Pencil → Graphite → Line Art → Colour 3D, <kbd>M</kbd> map, <kbd>H</kbd> settings.</li>
+      <li>Healing · 回血: every orc slain restores <b>50% of max HP</b> immediately; your HP bar also passively regenerates <b>3% of max HP per second</b> — 击杀每个兽人立即回复最大生命的 50%，平时每秒按最大生命的 3% 自动回血。</li>
+      <li><kbd>K</kbd> switch hero between <b>Aragorn</b> and <b>Gandalf</b> — 在阿拉贡与甘道夫之间切换角色。As Gandalf: <kbd>G</kbd> staff Light Bolt (ranged light lance, pierces shields), <kbd>R</kbd> Flame of Anor staff-slam shockwave (AoE), hold <kbd>RMB</kbd> wizard ward (parry emits a light burst), <kbd>F</kbd> staff beacon light — 甘道夫：光之矢、安诺火焰震地冲击波、巫师护罩弹反与法杖照明。</li>
+      <li><kbd>Y</kbd> toggle <b>Duo Co-op</b> so Aragorn and Gandalf fight orcs side-by-side — 开启双人同行，阿拉贡与甘道夫一起打兽人。<kbd>J</kbd> switches the second hero between AI companion and local Player 2 keyboard: P2 moves with <kbd>↑↓←→</kbd>, <kbd>Enter</kbd> attack/bolt, <kbd>Right Shift</kbd> heavy/shockwave, <kbd>.</kbd> block/ward, <kbd>/</kbd> dodge — 双人模式下 P2 可用方向键与独立按键操作第二名角色，也可交给 AI 同伴。</li>
+      <li><kbd>M</kbd> map also includes <b>Minas Tirith · 米那斯提利斯白城</b> (WSW ~259° compass bearing from Minas Morgul, its eastern face overlooking Pelennor Fields and the Anduin): seven white tiers with staggered gates (2nd SE, 3rd NE alternating), the ship-keel rock spur and tunnels, Houses of Healing, Fen Hollen &amp; the Hallows, Court of the Fountain and Tower of Ecthelion — 米那斯提利斯七层白城，位于魔古尔西偏南（WSW，方位角约 259°）、面向佩兰诺与安都因河。</li>
+      <li><kbd>B</kbd> music toggle (Auto / Elven / Mordor / Gondor horns), <kbd>V</kbd> cycle Colour Pencil → Graphite → Line Art → Colour 3D, <kbd>M</kbd> map, <kbd>H</kbd> settings.</li>
     </ul>
     <div class="modal-actions">
       <button id="btn-photo" class="ink-btn" type="button">Save 10× sketch PNG (P)</button>

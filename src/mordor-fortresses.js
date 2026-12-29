@@ -1010,37 +1010,45 @@ export function buildMordorFortresses(scene, M, T, physics, mordorMats) {
   const eyeInner = new THREE.Group();
   eyeInner.name = 'EyeFlameCore';
   eyePivot.add(eyeInner);
+  const EYE_INNER_SCALE = 1.85;
   {
     const eb = new SpatialBatcher(eyeInner, 50);
-    for (let i = 0; i < 14; i++) {
-      const a = (i / 14) * Math.PI * 2;
-      const px = Math.cos(a) * 11.0, py = Math.sin(a) * 5.2;
-      const g = new THREE.ConeGeometry(1.55, 5.8, 5);
-      eb.put(g, mat('emberGlow'), compose(px, py, -0.45, 0, 0, a - Math.PI / 2, 1.1, 1.0, 0.34), { castShadow: false, receiveShadow: false });
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      const px = Math.cos(a) * 10.6, py = Math.sin(a) * 4.6;
+      const g = new THREE.ConeGeometry(1.65, 5.6, 5);
+      eb.put(g, mat('emberGlow'), compose(px, py, -0.55, 0, 0, a - Math.PI / 2, 1.15, 1.0, 0.36), { castShadow: false, receiveShadow: false });
     }
     for (let i = 0; i < 12; i++) {
-      const a = (i / 12) * Math.PI * 2 + 0.13;
-      const px = Math.cos(a) * 8.0, py = Math.sin(a) * 3.8;
-      const g = new THREE.ConeGeometry(1.2, 4.6, 5);
-      eb.put(g, mat('flameCore'), compose(px, py, -0.15, 0, 0, a - Math.PI / 2, 1.0, 1.0, 0.34), { castShadow: false, receiveShadow: false });
+      const a = (i / 12) * Math.PI * 2 + 0.12;
+      const px = Math.cos(a) * 7.4, py = Math.sin(a) * 3.2;
+      const g = new THREE.ConeGeometry(1.3, 4.4, 5);
+      eb.put(g, mat('flameCore'), compose(px, py, -0.2, 0, 0, a - Math.PI / 2, 1.05, 1.0, 0.36), { castShadow: false, receiveShadow: false });
     }
     buildImmediateBatch(eb, eyeInner, 'Eye brick-built flame petals');
-    eyeInner.scale.setScalar(1.5);
+    eyeInner.scale.setScalar(EYE_INNER_SCALE);
 
-    const coreGeo = new THREE.SphereGeometry(1, 24, 16);
-    coreGeo.scale(6.4, 2.6, 1.2);
+    const outerCoreGeo = new THREE.SphereGeometry(1, 28, 18);
+    outerCoreGeo.scale(10.8, 4.3, 0.7);
+    const outerCore = new THREE.Mesh(outerCoreGeo, mat('emberGlow'));
+    outerCore.position.set(0, 0, 0.15);
+    outerCore.layers.set(0);
+    eyeInner.add(outerCore);
+
+    const coreGeo = new THREE.SphereGeometry(1, 28, 18);
+    coreGeo.scale(8.2, 3.1, 1.0);
     const coreMesh = new THREE.Mesh(coreGeo, mat('flameCore'));
-    coreMesh.position.set(0, 0, 0.25);
+    coreMesh.position.set(0, 0, 0.55);
     coreMesh.layers.set(0);
     eyeInner.add(coreMesh);
-    const pupilGeo = new THREE.OctahedronGeometry(1, 0);
-    pupilGeo.scale(0.65, 2.85, 0.42);
+
+    const pupilGeo = new THREE.SphereGeometry(1, 16, 20);
+    pupilGeo.scale(1.25, 5.4, 0.55);
     const pupilMesh = new THREE.Mesh(pupilGeo, localMats.pupil);
-    pupilMesh.position.set(0, 0, 2.35);
-    pupilMesh.scale.setScalar(1.5);
+    pupilMesh.position.set(0, 0, 2.85);
+    pupilMesh.scale.setScalar(1.0);
     eyePivot.add(pupilMesh);
 
-    // Blazing additive corona halos crossed on two planes so the Eye glows from oblique and frontal views alike.
     const haloMat = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
       uniforms: { uTime: { value: 0 } },
@@ -1048,15 +1056,15 @@ export function buildMordorFortresses(scene, M, T, physics, mordorMats) {
       fragmentShader: `precision highp float; varying vec2 vUv; uniform float uTime; void main(){
         vec2 d = (vUv - 0.5) * vec2(2.0, 3.1);
         float r = length(d);
-        float a = pow(max(0.0, 1.0 - r), 2.2) * (0.72 + 0.06 * sin(uTime * 2.0));
+        float a = pow(max(0.0, 1.0 - r), 2.2) * (0.78 + 0.06 * sin(uTime * 2.0));
         vec3 c = mix(vec3(1.0, 0.72, 0.22), vec3(1.0, 0.24, 0.04), clamp(r, 0.0, 1.0));
         gl_FragColor = vec4(c, a);
       }`,
     });
     localMats.eyeHalo = haloMat;
     for (const ry of [0, Math.PI / 2]) {
-      const q = new THREE.Mesh(new THREE.PlaneGeometry(74, 44), haloMat);
-      q.position.set(0, 0, -0.6);
+      const q = new THREE.Mesh(new THREE.PlaneGeometry(104, 60), haloMat);
+      q.position.set(0, 0, -1.4);
       q.rotation.y = ry;
       q.layers.set(2);
       q.renderOrder = 7;
@@ -2460,7 +2468,7 @@ export function buildMordorFortresses(scene, M, T, physics, mordorMats) {
     eyeState.dir.set(0, 0, 1).applyQuaternion(_q).normalize();
     eyeState.yaw = yaw;
     beamMat.uniforms.uTime.value = time;
-    eyeInner.scale.setScalar(1 + 0.03 * Math.sin(time * 2.1));
+    eyeInner.scale.setScalar(EYE_INNER_SCALE * (1 + 0.03 * Math.sin(time * 2.1)));
 
     stackA.rotation.y = time * 0.12;
     stackB.rotation.y = -time * 0.09;

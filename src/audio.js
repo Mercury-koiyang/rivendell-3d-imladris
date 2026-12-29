@@ -6,7 +6,7 @@
 //   close-spaced minor-second dark choir cluster block shifts, nasal rhaita double-reed timbre, non-resolving loop.
 // - Revelation texture / Footsteps motive rhythmic contour homage: quarter + eighth + 2.5 beats rest (1 + 0.5 + 2.5 = 4-beat cycle).
 
-const MUSIC_MODES = new Set(['auto', 'elven', 'mordor']);
+const MUSIC_MODES = new Set(['auto', 'elven', 'mordor', 'gondor']);
 const MORDOR_BEAT_SEC = 0.56; // 5-beat bar = 2.8s (independent clock from Elven this.beatDur)
 const MORDOR_PADS = [
   [38, 45, 50, 51], // D Phrygian minor-second rub (D2 A2 D3 Eb3)
@@ -15,6 +15,13 @@ const MORDOR_PADS = [
   [32, 39, 44, 51], // Eb Phrygian dark return (non-cadential)
 ];
 const MORDOR_OSTINATO = [50, 49, 44, 45, 38]; // original 5-note chromatic cell: D3 Db3 Ab2 A2 D2
+const GONDOR_BEAT_SEC = 0.62;
+const GONDOR_CHORDS = [
+  { root: 50, pad: [50, 57, 62], horn: [62, 69, 66, 69] },
+  { root: 47, pad: [47, 54, 59], horn: [59, 62, 66, 69] },
+  { root: 43, pad: [43, 50, 55], horn: [62, 67, 71, 69] },
+  { root: 45, pad: [45, 52, 57], horn: [64, 69, 66, 64] },
+];
 
 export class RivendellAudio {
   constructor() {
@@ -43,6 +50,10 @@ export class RivendellAudio {
     this._lastTerrorDrop = -Infinity;
     this._terrorActive = false;
     this._lastAmbMix = -1;
+    this.gondorMix = 0;
+    this._gondorSmooth = 0;
+    this._gNextBeat = 0;
+    this._gBeatIndex = 0;
 
     // Original modal progression (Dadd9 - Bm7 - Gmaj7 - D/F# - Em7 - Gadd9 - Asus4 - A)
     // MIDI numbers
@@ -101,6 +112,7 @@ export class RivendellAudio {
     this.setupPadVoices();
     this.setupMordorAmbience();
     this.setupMordorVoices();
+    this.setupGondorVoices();
   }
 
   makeImpulse(seconds, decay) {
@@ -664,14 +676,125 @@ export class RivendellAudio {
     }
   }
 
+  setupGondorVoices() {
+    const ctx = this.ctx;
+    this.gondorPadGain = ctx.createGain();
+    this.gondorPadGain.gain.value = 0;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 720;
+    lp.Q.value = 0.7;
+    lp.connect(this.gondorPadGain);
+    this.gondorPadGain.connect(this.musicBus);
+    this.gondorPadOscs = [];
+    for (let i = 0; i < 3; i++) {
+      const o = ctx.createOscillator();
+      o.type = i === 1 ? 'triangle' : 'sawtooth';
+      o.frequency.value = this.midiToFreq(GONDOR_CHORDS[0].pad[i]);
+      o.detune.value = [-4, 4, 0][i];
+      const g = ctx.createGain();
+      g.gain.value = [0.05, 0.06, 0.045][i];
+      o.connect(g); g.connect(lp); o.start();
+      this.gondorPadOscs.push(o);
+    }
+  }
+
+  playGondorHorn(rootMidi, time, gain, dur = 2.3, intervals = [0, 7, 12]) {
+    if (gain < 0.001) return;
+    const ctx = this.ctx;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.Q.value = 1.4;
+    lp.frequency.setValueAtTime(240, time);
+    lp.frequency.linearRampToValueAtTime(1350, time + 0.35);
+    lp.frequency.exponentialRampToValueAtTime(720, time + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, time);
+    g.gain.linearRampToValueAtTime(0.085 * gain, time + 0.13);
+    g.gain.setValueAtTime(0.07 * gain, time + dur * 0.65);
+    g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+    lp.connect(g); g.connect(this.musicBus);
+    for (let i = 0; i < intervals.length; i++) {
+      const f = this.midiToFreq(rootMidi + intervals[i]);
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(f * 0.965, time);
+      o.frequency.exponentialRampToValueAtTime(f, time + 0.11);
+      o.detune.value = [-4, 3, 5][i] || 0;
+      const og = ctx.createGain();
+      og.gain.value = i === 0 ? 0.42 : 0.3;
+      o.connect(og); og.connect(lp);
+      o.start(time); o.stop(time + dur + 0.05);
+    }
+  }
+
+  playGondorDrum(time, vel, low = true) {
+    const ctx = this.ctx;
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(low ? 108 : 175, time);
+    o.frequency.exponentialRampToValueAtTime(low ? 46 : 88, time + 0.16);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, time);
+    g.gain.linearRampToValueAtTime(vel, time + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, time + (low ? 0.38 : 0.24));
+    o.connect(g); g.connect(this.musicBus);
+    o.start(time); o.stop(time + 0.42);
+    if (!low && this._noiseBuf) {
+      const n = ctx.createBufferSource();
+      n.buffer = this._noiseBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass'; bp.frequency.value = 1800; bp.Q.value = 0.9;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(vel * 0.45, time);
+      ng.gain.exponentialRampToValueAtTime(0.0001, time + 0.12);
+      n.connect(bp); bp.connect(ng); ng.connect(this.musicBus);
+      n.start(time); n.stop(time + 0.14);
+    }
+  }
+
+  scheduleGondorBeat(beatIndex, t, gGain) {
+    const pos = beatIndex % 4;
+    const barIdx = Math.floor(beatIndex / 4) % GONDOR_CHORDS.length;
+    const ch = GONDOR_CHORDS[barIdx];
+    if (pos === 0) {
+      if (this.gondorPadOscs) {
+        for (let i = 0; i < 3; i++) this.gondorPadOscs[i].frequency.setTargetAtTime(this.midiToFreq(ch.pad[i]), t, 0.3);
+      }
+      this.playGondorHorn(ch.root + 12, t, gGain * 0.9, 2.35, [0, 7, 12]);
+      this.playGondorDrum(t, 0.16 * gGain, true);
+    } else if (pos === 2) {
+      this.playGondorDrum(t, 0.14 * gGain, true);
+      this.playGondorDrum(t + GONDOR_BEAT_SEC * 0.5, 0.08 * gGain, false);
+    } else {
+      this.playGondorDrum(t, 0.11 * gGain, false);
+      if (pos === 3) this.playGondorDrum(t + GONDOR_BEAT_SEC * 0.5, 0.065 * gGain, false);
+    }
+    const note = ch.horn[pos];
+    const intervals = pos === 0 ? [0, 7] : pos === 2 ? [0, -5] : [0];
+    this.playGondorHorn(note, t + 0.03, gGain * (pos === 0 ? 0.85 : 0.65), pos === 0 ? 1.5 : 0.92, intervals);
+  }
+
+  getEffectiveGondorMix() {
+    return this.musicMode === 'gondor' ? 1 : (this.musicMode === 'elven' || this.musicMode === 'mordor') ? 0 : this._gondorSmooth;
+  }
+
+  _targetGondorMix() {
+    if (this.musicMode === 'gondor') return 1;
+    if (this.musicMode === 'elven' || this.musicMode === 'mordor') return 0;
+    const mM = Math.max(0, Math.min(1, Number(this.mordorMix) || 0));
+    return Math.max(0, Math.min(1, Number(this.gondorMix) || 0)) * (1 - mM * 0.8);
+  }
+
   getEffectiveMordorMix() {
-    return this.musicMode === 'mordor' ? 1 : this.musicMode === 'elven' ? 0 : this._mixSmooth;
+    return this.musicMode === 'mordor' ? 1 : (this.musicMode === 'elven' || this.musicMode === 'gondor') ? 0 : this._mixSmooth;
   }
 
   _targetMordorMix() {
     if (this.musicMode === 'mordor') return 1;
-    if (this.musicMode === 'elven') return 0;
-    return Math.max(0, Math.min(1, Number(this.mordorMix) || 0));
+    if (this.musicMode === 'elven' || this.musicMode === 'gondor') return 0;
+    const gM = Math.max(0, Math.min(1, Number(this.gondorMix) || 0));
+    return Math.max(0, Math.min(1, Number(this.mordorMix) || 0)) * (1 - gM * 0.9);
   }
 
   _updateMordorSmooth(dt) {
@@ -679,6 +802,9 @@ export class RivendellAudio {
     const step = Math.max(0, dt) / 2.8; // ~2.8s crossfade to target
     const diff = target - this._mixSmooth;
     this._mixSmooth = Math.abs(diff) <= step ? target : this._mixSmooth + Math.sign(diff) * step;
+    const gTarget = this._targetGondorMix();
+    const gDiff = gTarget - this._gondorSmooth;
+    this._gondorSmooth = Math.abs(gDiff) <= step ? gTarget : this._gondorSmooth + Math.sign(gDiff) * step;
     if (this.ctx) {
       this._terrorActive = (this.ctx.currentTime - this._lastTerrorDrop) < 1.3;
     }
@@ -691,7 +817,8 @@ export class RivendellAudio {
     this._updateMordorSmooth(dt);
 
     const mix = this._mixSmooth;
-    const elGain = 1 - mix;
+    const gMix = this._gondorSmooth;
+    const elGain = Math.max(0, 1 - Math.max(mix, gMix));
     const mGain = mix;
     const ctx = this.ctx;
 
@@ -701,6 +828,7 @@ export class RivendellAudio {
       const ambTarget = this.enabled && this.mode === 'synth' ? 0.36 * mGain * (this._terrorActive ? 1.2 : 1) : 0;
       this.mordorAmbBus.gain.setTargetAtTime(ambTarget, now, 0.45);
       if (this.mordorPadGain) this.mordorPadGain.gain.setTargetAtTime(this.enabled && this.mode === 'synth' ? 0.22 * mGain : 0, now, 0.6);
+      if (this.gondorPadGain) this.gondorPadGain.gain.setTargetAtTime(this.enabled && this.mode === 'synth' ? 0.2 * gMix : 0, now, 0.6);
       if (this.ambBus && this.enabled && this.mode === 'synth' && Math.abs(mix - this._lastAmbMix) > 0.003) {
         this.ambBus.gain.setTargetAtTime(this.waterProximityGain * (1 - 0.85 * mix), now, 0.4);
         this._lastAmbMix = mix;
@@ -777,6 +905,17 @@ export class RivendellAudio {
         this._mFootTime = now + 0.08;
       }
     }
+
+    if (gMix >= 0.02) {
+      if (this._gNextBeat < now) this._gNextBeat = now + 0.1;
+      while (this._gNextBeat < lookahead) {
+        this.scheduleGondorBeat(this._gBeatIndex, this._gNextBeat, gMix);
+        this._gBeatIndex++;
+        this._gNextBeat += GONDOR_BEAT_SEC;
+      }
+    } else if (this._gNextBeat < now) {
+      this._gNextBeat = now + 0.1;
+    }
   }
 
   async setEnabled(on) {
@@ -795,6 +934,7 @@ export class RivendellAudio {
       this.enabled = true;
       // Snap crossfade mix on enable so Mordor starts with Mordor mix immediately (no 3s Elven bleed-in)
       this._mixSmooth = this._targetMordorMix();
+      this._gondorSmooth = this._targetGondorMix();
       this._lastTickMs = 0;
       this._lastAmbMix = this._mixSmooth;
       this.master.gain.cancelScheduledValues(this.ctx.currentTime);
@@ -804,6 +944,8 @@ export class RivendellAudio {
       this._mNextBeat = this.ctx.currentTime + 0.15;
       this._mBeatIndex = 0;
       this._mFootTime = this.ctx.currentTime + 0.15;
+      this._gNextBeat = this.ctx.currentTime + 0.15;
+      this._gBeatIndex = 0;
       if (!this.timer) this.timer = setInterval(() => this.schedule(), 180);
       this.schedule();
       return true;
@@ -823,6 +965,7 @@ export class RivendellAudio {
       this.ambBus.gain.setTargetAtTime(0, t, 0.4);
       if (this.mordorAmbBus) this.mordorAmbBus.gain.setTargetAtTime(0, t, 0.4);
       if (this.mordorPadGain) this.mordorPadGain.gain.setTargetAtTime(0, t, 0.4);
+      if (this.gondorPadGain) this.gondorPadGain.gain.setTargetAtTime(0, t, 0.4);
     }
     if (this.timer) {
       clearInterval(this.timer);
@@ -861,9 +1004,16 @@ export class RivendellAudio {
       this.nextBeatTime = this.ctx.currentTime + 0.15;
       this._mNextBeat = this.ctx.currentTime + 0.15;
       this._mFootTime = this.ctx.currentTime + 0.15;
+      this._gNextBeat = this.ctx.currentTime + 0.15;
+      this._gBeatIndex = 0;
       if (!this.timer) this.timer = setInterval(() => this.schedule(), 180);
       this.master.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.35);
     }
+  }
+
+  setGondorMix(w) {
+    this.gondorMix = Math.max(0, Math.min(1, Number(w) || 0));
+    return this.gondorMix;
   }
 
   setMordorMix(w) {

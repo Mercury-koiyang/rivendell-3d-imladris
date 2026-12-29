@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { terrainHeight, pathHeightAt, riverCenterZ, riverHalfWidth, riverWaterY, waterSurfaceAt, PLAYABLE_RADIUS, TERRAIN_RADIUS, FORD_CENTER, FORD_Y, noise2, fbm } from './physics.js';
 import { WATER_GRAPH } from './watercourses.js';
+import { MINAS_TIRITH_RECT, inMinasTirithRect } from './minas-tirith-geo.js';
 import { buildWaterNetwork } from './water.js';
 import { boxGeo } from './textures.js';
 import { buildGeology, applyRockTriplanar } from './geology.js';
@@ -95,8 +96,13 @@ function buildTerrain(scene, M, physics) {
   const axes = terrainAxes(), n = axes.length;
   const ix0 = axes.indexOf(MORDOR_RECT.x0), ix1 = axes.indexOf(MORDOR_RECT.x1);
   const iz0 = axes.indexOf(MORDOR_RECT.z0), iz1 = axes.indexOf(MORDOR_RECT.z1);
+  const itx0 = axes.indexOf(MINAS_TIRITH_RECT.x0), itx1 = axes.indexOf(MINAS_TIRITH_RECT.x1);
+  const itz0 = axes.indexOf(MINAS_TIRITH_RECT.z0), itz1 = axes.indexOf(MINAS_TIRITH_RECT.z1);
   if (ix0 < 0 || ix1 < 0 || iz0 < 0 || iz1 < 0 || ix0 >= ix1 || iz0 >= iz1) {
     throw new Error('MORDOR_RECT bounds missing from legacy terrain axes');
+  }
+  if (itx0 < 0 || itx1 < 0 || itz0 < 0 || itz1 < 0 || itx0 >= itx1 || itz0 >= itz1) {
+    throw new Error('MINAS_TIRITH_RECT bounds missing from legacy terrain axes');
   }
   const positions = new Float32Array(n * n * 3), colors = new Float32Array(n * n * 3), uv = new Float32Array(n * n * 2);
   const heights = new Float32Array(n * n);
@@ -135,7 +141,8 @@ function buildTerrain(scene, M, physics) {
       color.toArray(colors, k * 3);
       if (ix < n - 1 && iz < n - 1) {
         const inMordorRect = ix >= ix0 && ix < ix1 && iz >= iz0 && iz < iz1;
-        if (!inMordorRect) {
+        const inTirithRect = ix >= itx0 && ix < itx1 && iz >= itz0 && iz < itz1;
+        if (!inMordorRect && !inTirithRect) {
           const a = k, b = k + 1, c = k + n, d = c + 1;
           indices.push(a, c, b, b, c, d);
         }
@@ -154,8 +161,12 @@ function buildTerrain(scene, M, physics) {
   mesh.receiveShadow = true;
   scene.add(mesh);
   const legacySampler = terrainGridSampler(axes, heights);
-  let mordorSampler = null;
+  let mordorSampler = null, minasTirithSampler = null;
   const combinedSampler = (x, z) => {
+    if (minasTirithSampler && inMinasTirithRect(x, z)) {
+      const y = minasTirithSampler(x, z);
+      if (Number.isFinite(y)) return y;
+    }
     if (mordorSampler && x >= MORDOR_RECT.x0 && x <= MORDOR_RECT.x1 && z >= MORDOR_RECT.z0 && z <= MORDOR_RECT.z1) {
       const y = mordorSampler(x, z);
       if (Number.isFinite(y)) return y;
@@ -170,6 +181,7 @@ function buildTerrain(scene, M, physics) {
     legacySampler,
     axes,
     setMordorSampler(fn) { mordorSampler = fn || null; },
+    setMinasTirithSampler(fn) { minasTirithSampler = fn || null; },
   };
 }
 
@@ -480,6 +492,7 @@ export function buildLandscape(scene, M, physics, graph = WATER_GRAPH) {
     sky,
     skyUniforms,
     setMordorSampler(fn) { terrainInfo.setMordorSampler(fn); },
+    setMinasTirithSampler(fn) { terrainInfo.setMinasTirithSampler(fn); },
     populateForest(clearOfBuildings) {
       if (!geologyResult) {
         geologyResult = buildGeology(scene, M, physics, clearOfBuildings, extraClear);

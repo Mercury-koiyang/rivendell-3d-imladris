@@ -178,6 +178,12 @@ export class CombatManager {
 
     this.playerHp = 120;
     this.maxHpBonus = 0;
+    this.killHealRatio = 0.5;
+    this.hpRegenRatioPerSec = 0.03;
+    this.killHealCount = 0;
+    this.lastKillHealGained = 0;
+    this.totalRegenHp = 0;
+    this.heroKind = 'aragorn';
     this.playerStamina = 100;
     this.maxStamina = 100;
     this.kills = 0;
@@ -547,9 +553,12 @@ export class CombatManager {
     return dirYaw;
   }
 
-  lightAttack(camYaw = this.lastCamYaw) {
+  lightAttack(camYaw = this.lastCamYaw, opts = {}) {
     if (typeof camYaw === 'number' && Number.isFinite(camYaw)) this.lastCamYaw = camYaw;
     else camYaw = this.lastCamYaw;
+    if (this.heroKind === 'gandalf') {
+      return this.castHeroBolt({ casterId: 'player', yaw: camYaw, pitch: opts.pitch, originPos: this.playerPos, healerId: 'player' });
+    }
     if (this.playerDownTimer > 0 || this.rollTimer > 0.22 || this.guardBreakStun > 0) return false;
     if (this.currentSwing) {
       if (this.currentSwing.t / this.currentSwing.dur > 0.45) {
@@ -604,9 +613,12 @@ export class CombatManager {
     return true;
   }
 
-  heavyAttack(camYaw = this.lastCamYaw) {
+  heavyAttack(camYaw = this.lastCamYaw, opts = {}) {
     if (typeof camYaw === 'number' && Number.isFinite(camYaw)) this.lastCamYaw = camYaw;
     else camYaw = this.lastCamYaw;
+    if (this.heroKind === 'gandalf') {
+      return this.castHeroShockwave({ casterId: 'player', originPos: this.playerPos, cooldown: 1.65, damage: 92, radius: 12.5, healerId: 'player' });
+    }
     if (this.playerDownTimer > 0 || this.rollTimer > 0.1 || this.guardBreakStun > 0) return false;
     if (this.currentSwing) return false;
     const nearBanner = this._nearBreakableBanner(4.5) !== null;
@@ -750,11 +762,16 @@ export class CombatManager {
     this._prevPlayerX = this.playerPos.x;
     this._prevPlayerZ = this.playerPos.z;
     if (lavaAt(this.playerPos.x, this.playerPos.z) === null) this.lastSafePos.copy(this.playerPos);
+    if (this.hpTags) for (const t of this.hpTags) t.el.style.display = 'none';
   }
 
   // ---------------- Damage & shields ----------------
 
-  damagePlayer(amount, sourcePos = null, kind = 'melee', attacker = null) {
+  damagePlayer(amount, sourcePos = null, kind = 'melee', attacker = null, targetId = 'player') {
+    if (targetId !== 'player') {
+      if (typeof this.hooks.onAllyDamage === 'function') return this.hooks.onAllyDamage(targetId, amount, sourcePos, kind, attacker);
+      return { result: 'ignored', damage: 0 };
+    }
     if (this.playerDownTimer > 0) return { result: 'down', damage: 0 };
     amount = Math.max(0, Number(amount) || 0);
     if (kind !== 'lava' && this.isInvulnerable()) {
@@ -789,6 +806,7 @@ export class CombatManager {
         attacker.freezeTimer = 0.1;
         attacker.slowTimer = 0.6;
       }
+      if (this.heroKind === 'gandalf') this._wizardParryLightBurst();
       this.hurtInvuln = 0.25;
       return { result: 'parried', damage: 0 };
     }
@@ -913,7 +931,7 @@ export class CombatManager {
         this._burst(e.pos.x, e.pos.y + 1.15 * e.spec.scale, e.pos.z, 7, [0xd9e0e6, 0xffe3a3], 3.2, 2.6, 0.7);
         this._sfx('block');
         let killed = false;
-        if (e.hp <= 0) { this._killEnemy(e, dirX, dirZ); killed = true; }
+        if (e.hp <= 0) { this._killEnemy(e, dirX, dirZ, opts); killed = true; }
         return { killed, damageDealt: actual, shieldBroken: false, blocked: true };
       }
       // Light finisher (combo step 2) smashes through shield block and staggers
@@ -950,7 +968,7 @@ export class CombatManager {
     if (heavy) this.heavyHits++; else this.lightHits++;
     let killed = false;
     if (e.hp <= 0) {
-      this._killEnemy(e, dirX, dirZ);
+      this._killEnemy(e, dirX, dirZ, opts);
       killed = true;
     }
     return { killed, damageDealt: amount, shieldBroken: false, blocked: false };
@@ -1024,7 +1042,29 @@ export class CombatManager {
     this.bricks.splice(index, 1);
   }
 
-  _killEnemy(e, dirX = 0, dirZ = 1) {
+  _applyKillHeal(opts = {}) {
+    const ratio = Number.isFinite(this.killHealRatio) ? this.killHealRatio : 0.5;
+    const heal = this.playerMaxHp * ratio;
+    if (opts.healerId && opts.healerId !== 'player') {
+      if (typeof this.hooks.onAllyKillHeal === 'function') this.hooks.onAllyKillHeal(opts.healerId, heal);
+      this.killHealCount++;
+      return heal;
+    }
+    if (this.playerDownTimer <= 0 && this.playerHp > 0) {
+      const before = this.playerHp;
+      this.playerHp = Math.min(this.playerMaxHp, this.playerHp + heal);
+      const gained = this.playerHp - before;
+      this.killHealCount++;
+      this.lastKillHealGained = gained;
+      if (gained > 0) {
+        this._burst(this.playerPos.x, this.playerPos.y + 1.0, this.playerPos.z, 12, [0xbdf59a, 0xedffe0, 0xffe8a3], 1.5, 3.6, 0.55);
+        if (typeof this.hooks.onKillHeal === 'function') this.hooks.onKillHeal({ gained, amount: heal, hp: this.playerHp, maxHp: this.playerMaxHp });
+      }
+    }
+    return heal;
+  }
+
+  _killEnemy(e, dirX = 0, dirZ = 1, opts = {}) {
     if (e._dead) return;
     e.hp = 0;
     e._dead = true;
@@ -1038,6 +1078,7 @@ export class CombatManager {
       const camp = this.camps.find((c) => c.id === e.campId);
       if (camp) camp.killsInCamp++;
     }
+    this._applyKillHeal(opts);
 
     // Non-gory brick scatter
     const mats = this._brickPalette(e.spec);
@@ -1219,13 +1260,19 @@ export class CombatManager {
     const numIndex = this._spawnCounter++;
 
     if (!Number.isFinite(y)) {
-      const gy0 = mordorTargetHeight(x, z);
-      let gy = gy0;
-      if (this.physics?.supportAt) {
-        const sup = this.physics.supportAt(x, z, gy0 + 1.0, 0.9);
-        if (Number.isFinite(sup) && Math.abs(sup - gy0) < 1.8) gy = sup;
+      if (!opts.campId && this.physics?.heightAt) {
+        const h = this.physics.heightAt(x, z);
+        if (Number.isFinite(h)) y = h;
       }
-      y = gy;
+      if (!Number.isFinite(y)) {
+        const gy0 = mordorTargetHeight(x, z);
+        let gy = gy0;
+        if (this.physics?.supportAt) {
+          const sup = this.physics.supportAt(x, z, gy0 + 1.0, 0.9);
+          if (Number.isFinite(sup) && Math.abs(sup - gy0) < 1.8) gy = sup;
+        }
+        y = gy;
+      }
     }
 
     const rigOverrides = { ...specOverrides };
@@ -1778,10 +1825,10 @@ export class CombatManager {
       }
     }
 
-    const px = this.playerPos.x, pz = this.playerPos.z;
-
     for (const e of [...this.enemies]) {
       if (e._dead || e.hp <= 0) continue;
+      const tPos = this._selectEnemyTargetPos(e);
+      const px = tPos.x, pz = tPos.z;
       const distP = Math.hypot(px - e.pos.x, pz - e.pos.z);
 
       // Distant sentinels despawn back to dormant and respawn fresh later
@@ -1950,7 +1997,7 @@ export class CombatManager {
             e.yaw = e.strikeYaw;
             e.aimPoint = {
               x: px + clamp(this._playerVelX, -14, 14) * 0.18,
-              y: this.playerPos.y + 1.0,
+              y: tPos.y + 1.0,
               z: pz + clamp(this._playerVelZ, -14, 14) * 0.18,
             };
           }
@@ -2007,9 +2054,11 @@ export class CombatManager {
 
   _performEnemyStrike(e) {
     const sx = Math.sin(e.strikeYaw), sz = Math.cos(e.strikeYaw);
+    const tObj = this._heroTargetById(e._targetHeroId || 'player');
+    const tp = tObj ? tObj.pos : this.playerPos;
     if (e.spec.bow) {
       const ox = e.pos.x, oy = e.pos.y + 1.25, oz = e.pos.z;
-      const aim = e.aimPoint || { x: this.playerPos.x, y: this.playerPos.y + 1.0, z: this.playerPos.z };
+      const aim = e.aimPoint || { x: tp.x, y: tp.y + 1.0, z: tp.z };
       let dx = aim.x - ox, dy = aim.y - oy, dz = aim.z - oz;
       const d = Math.hypot(dx, dy, dz) || 1;
       dx /= d; dy /= d; dz /= d;
@@ -2021,22 +2070,25 @@ export class CombatManager {
     if (e.spec.troll) {
       this._spawnShockwave(e.pos.x + sx * 2.0, e.pos.y + 0.16, e.pos.z + sz * 2.0, e.spec.reach);
       this.shake += 0.8;
-      const px = this.playerPos.x, pz = this.playerPos.z;
-      const hx = px - (e.pos.x + sx * 2.0), hz = pz - (e.pos.z + sz * 2.0);
-      const groundUnder = this.physics?.heightAt ? this.physics.heightAt(px, pz) : e.pos.y;
-      const jumpedOver = this.playerPos.y - groundUnder > 1.15;
-      if (Math.hypot(hx, hz) <= e.spec.reach && !jumpedOver && this.playerDownTimer <= 0) {
-        this.damagePlayer(e.spec.damage, e.pos, 'slam', e);
+      for (const h of this._heroTargetsList()) {
+        const hDown = h.id === 'player' ? this.playerDownTimer > 0 : !!h.down;
+        if (hDown) continue;
+        const hx = h.pos.x - (e.pos.x + sx * 2.0), hz = h.pos.z - (e.pos.z + sz * 2.0);
+        const groundUnder = this.physics?.heightAt ? this.physics.heightAt(h.pos.x, h.pos.z) : e.pos.y;
+        const jumpedOver = h.pos.y - groundUnder > 1.15;
+        if (Math.hypot(hx, hz) <= e.spec.reach && !jumpedOver) {
+          this.damagePlayer(e.spec.damage, e.pos, 'slam', e, h.id);
+        }
       }
       return;
     }
-    const dx = this.playerPos.x - e.pos.x, dz = this.playerPos.z - e.pos.z;
+    const dx = tp.x - e.pos.x, dz = tp.z - e.pos.z;
     const dist = Math.hypot(dx, dz);
+    const tDown = tObj && tObj.id !== 'player' ? !!tObj.down : this.playerDownTimer > 0;
     const inArc = dist < 0.45 || Math.abs(angleDiff(e.strikeYaw, Math.atan2(dx, dz))) <= e.spec.arc * 0.5;
-    if (dist <= e.spec.reach + 0.35 && inArc && Math.abs(this.playerPos.y - e.pos.y) < 2.4 && this.playerDownTimer <= 0) {
-      this.damagePlayer(e.spec.damage, e.pos, 'melee', e);
+    if (dist <= e.spec.reach + 0.35 && inArc && Math.abs(tp.y - e.pos.y) < 2.4 && !tDown) {
+      this.damagePlayer(e.spec.damage, e.pos, 'melee', e, tObj ? tObj.id : 'player');
     } else {
-      // Whiff dust in front of weapon sweep
       this._burst(e.pos.x + sx * 1.4, e.pos.y + 0.4, e.pos.z + sz * 1.4, 5, [0xb5ab99, 0x968d7e], 1.8, 1.2, 0.7);
     }
   }
@@ -2096,14 +2148,21 @@ export class CombatManager {
         }
       }
 
-      const cy = this.playerPos.y + 1.0;
-      const d2 = distSqPointSegment(this.playerPos.x, cy, this.playerPos.z, ox, oy, oz, nx, ny, nz);
-      if (d2 <= 0.62 * 0.62 && this.playerDownTimer <= 0) {
-        this.damagePlayer(p.damage, p.startPos, 'arrow', p.attacker);
-        this._burst(nx, ny, nz, 6, [0xffe2a8, 0xffb84d], 2.5, 2.5, 0.6);
-        this._deactivateArrow(p);
-        continue;
+      let arrowHit = false;
+      for (const h of this._heroTargetsList()) {
+        const hDown = h.id === 'player' ? this.playerDownTimer > 0 : !!h.down;
+        if (hDown) continue;
+        const cy = h.pos.y + 1.0;
+        const d2 = distSqPointSegment(h.pos.x, cy, h.pos.z, ox, oy, oz, nx, ny, nz);
+        if (d2 <= 0.62 * 0.62) {
+          this.damagePlayer(p.damage, p.startPos, 'arrow', p.attacker, h.id);
+          this._burst(nx, ny, nz, 6, [0xffe2a8, 0xffb84d], 2.5, 2.5, 0.6);
+          this._deactivateArrow(p);
+          arrowHit = true;
+          break;
+        }
       }
+      if (arrowHit) continue;
 
       p.pos.set(nx, ny, nz);
       p.mesh.position.copy(p.pos);
@@ -2469,6 +2528,340 @@ export class CombatManager {
     }
   }
 
+  _heroTargetsList() {
+    const list = [{ id: 'player', pos: this.playerPos, hp: this.playerHp, down: this.playerDownTimer > 0 }];
+    if (Array.isArray(this.heroTargets)) {
+      for (const h of this.heroTargets) if (h && h.pos) list.push(h);
+    }
+    return list;
+  }
+
+  _heroTargetById(id) {
+    if (!id || id === 'player') return { id: 'player', pos: this.playerPos, down: this.playerDownTimer > 0 };
+    const list = Array.isArray(this.heroTargets) ? this.heroTargets : [];
+    return list.find((h) => h && h.id === id) || { id: 'player', pos: this.playerPos, down: this.playerDownTimer > 0 };
+  }
+
+  _selectEnemyTargetPos(e) {
+    const list = this._heroTargetsList();
+    if (list.length <= 1) { e._targetHeroId = 'player'; return this.playerPos; }
+    let best = null, bestScore = Infinity;
+    for (const h of list) {
+      const hDown = h.id === 'player' ? this.playerDownTimer > 0 : !!h.down || (Number.isFinite(h.hp) && h.hp <= 0);
+      if (hDown) continue;
+      const d = Math.hypot(h.pos.x - e.pos.x, h.pos.z - e.pos.z);
+      const score = d - (h.id === e._targetHeroId ? 5 : 0);
+      if (score < bestScore) { bestScore = score; best = h; }
+    }
+    if (!best) { e._targetHeroId = 'player'; return this.playerPos; }
+    e._targetHeroId = best.id;
+    return best.pos;
+  }
+
+  spawnSlashAt(origin, yaw, kind = 'light', step = 0) {
+    if (!this._slashPool.length || this.noVisuals) return;
+    const item = this._slashPool[this._slashCursor];
+    this._slashCursor = (this._slashCursor + 1) % this._slashPool.length;
+    item.active = true; item.t = 0;
+    item.mesh.visible = true;
+    item.mesh.position.set(origin.x, origin.y + (kind === 'heavy' ? 1.35 : 1.2), origin.z);
+    item.mesh.rotation.set(kind === 'heavy' ? 0.32 : 0.12, yaw, 0.1);
+    item.mesh.scale.setScalar(kind === 'heavy' ? 1.2 : 1.0);
+    item.mesh.material.color.setHex(kind === 'heavy' ? 0xffe0a8 : 0xd6e8ff);
+    item.mesh.material.opacity = 0.85;
+    if (!item.mesh.parent && this.scene) this.scene.add(item.mesh);
+  }
+
+  _ensureMagicPools() {
+    if (this._boltPool) return;
+    this._boltPool = [];
+    this._boltCds = new Map();
+    this._heavyCds = new Map();
+    const coreGeo = new THREE.SphereGeometry(0.27, 10, 8);
+    const glowGeo = new THREE.SphereGeometry(0.72, 12, 8);
+    for (let i = 0; i < 32; i++) {
+      const group = new THREE.Group();
+      const core = new THREE.Mesh(coreGeo, new THREE.MeshBasicMaterial({ color: 0xfff8de }));
+      core.layers.set(0); core.castShadow = false;
+      const glow = new THREE.Mesh(glowGeo, new THREE.MeshBasicMaterial({
+        color: 0xffd66e, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false,
+      }));
+      glow.layers.set(2); glow.castShadow = false;
+      group.add(core, glow);
+      group.visible = false;
+      this._boltPool.push({
+        active: false, group, glow, pos: new THREE.Vector3(), vel: new THREE.Vector3(),
+        life: 0, damage: 30, casterId: 'player', healerId: 'player', homing: false, targetEnemy: null, trailT: 0,
+      });
+    }
+    this._wavePool = [];
+    const ringGeo = new THREE.RingGeometry(0.84, 1.0, 48);
+    ringGeo.rotateX(-Math.PI / 2);
+    const pillarGeo = new THREE.CylinderGeometry(1, 1.35, 1, 20, 1, true);
+    for (let i = 0; i < 6; i++) {
+      const group = new THREE.Group();
+      const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
+        color: 0xffe9ad, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending,
+      }));
+      const pillar = new THREE.Mesh(pillarGeo, new THREE.MeshBasicMaterial({
+        color: 0xfff3c4, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending,
+      }));
+      ring.layers.set(2); pillar.layers.set(2);
+      group.add(ring, pillar);
+      group.visible = false;
+      this._wavePool.push({ active: false, group, ring, pillar, t: 0, dur: 0.55, maxR: 12, baseY: 0 });
+    }
+  }
+
+  _pickMagicAim(originPos, yaw = 0, pitch = -0.05, lockTarget = null, maxRange = 56, coneDeg = 28) {
+    const from = new THREE.Vector3(originPos.x, originPos.y + 1.52, originPos.z);
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    let targetEnemy = null;
+    if (lockTarget && !lockTarget._dead && lockTarget.hp > 0) {
+      const ld = Math.hypot(lockTarget.pos.x - originPos.x, lockTarget.pos.z - originPos.z);
+      if (ld <= maxRange * 1.25) targetEnemy = lockTarget;
+    }
+    if (!targetEnemy) {
+      let bestScore = Infinity;
+      const cosCone = Math.cos((coneDeg * Math.PI) / 180);
+      for (const e of this.enemies) {
+        if (e._dead || e.hp <= 0) continue;
+        const dx = e.pos.x - originPos.x, dz = e.pos.z - originPos.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 0.6 || d > maxRange) continue;
+        const dot = (dx * fx + dz * fz) / d;
+        if (dot < cosCone) continue;
+        const angle = Math.acos(clamp(dot, -1, 1));
+        const score = angle * 36 + d * 0.14;
+        if (score < bestScore) { bestScore = score; targetEnemy = e; }
+      }
+    }
+    let targetPoint;
+    if (targetEnemy) {
+      targetPoint = new THREE.Vector3(targetEnemy.pos.x, targetEnemy.pos.y + 1.05 * (targetEnemy.spec?.scale || 1), targetEnemy.pos.z);
+    } else {
+      const cp = Math.cos(pitch ?? -0.05), sp = Math.sin(pitch ?? -0.05);
+      targetPoint = new THREE.Vector3(from.x + fx * cp * maxRange, from.y + sp * maxRange, from.z + fz * cp * maxRange);
+    }
+    const dir = targetPoint.clone().sub(from).normalize();
+    return { from, dir, targetEnemy };
+  }
+
+  castHeroBolt({ casterId = 'player', yaw = this.lastCamYaw, pitch = -0.05, originPos = null, damage = 34, speed = 64, healerId = 'player', cooldown = 0.3, lockTarget = undefined, homing = false, cooldownScale = 1 } = {}) {
+    this._ensureMagicPools();
+    const cd = this._boltCds.get(casterId) || 0;
+    if (cd > 0) return { cast: false, cooldown: true };
+    if (casterId === 'player' && (this.playerDownTimer > 0 || this.rollTimer > 0.25 || this.guardBreakStun > 0)) return { cast: false, busy: true };
+    this._boltCds.set(casterId, cooldown * cooldownScale);
+    const origin = originPos || this.playerPos;
+    const lt = lockTarget !== undefined ? lockTarget : (casterId === 'player' ? this.lockTarget : null);
+    const { from, dir, targetEnemy } = this._pickMagicAim(origin, yaw, pitch, lt);
+    let slot = this._boltPool.find((s) => !s.active);
+    if (!slot) {
+      slot = this._boltPool.reduce((a, b) => (a.life < b.life ? a : b));
+    }
+    slot.active = true;
+    slot.pos.copy(from);
+    slot.vel.copy(dir).multiplyScalar(speed);
+    slot.life = 1.55;
+    slot.damage = damage;
+    slot.casterId = casterId;
+    slot.healerId = healerId;
+    slot.homing = !!homing || (casterId === 'player' && !!lt);
+    slot.targetEnemy = targetEnemy;
+    slot.trailT = 0;
+    slot.group.position.copy(slot.pos);
+    if (!this.noVisuals && !slot.group.parent) this.scene.add(slot.group);
+    slot.group.visible = true;
+
+    if (casterId === 'player') {
+      this.aragorn.swordDrawn = true;
+      this.aragorn.attackKind = 'bolt';
+      this.aragorn.attackDuration = 0.3;
+      this.aragorn.attackTimer = 0.3;
+      this.aragorn.yaw = Math.atan2(dir.x, dir.z);
+    }
+    this._burst(from.x, from.y, from.z, 5, [0xfff6d0, 0xffd97a], 1.4, 1.8, 0.55);
+    this._sfx('magicBolt');
+    return { cast: true, target: targetEnemy || null };
+  }
+
+  _deactivateMagicBolt(b) {
+    b.active = false;
+    b.group.visible = false;
+    if (b.group.parent) b.group.parent.remove(b.group);
+  }
+
+  _tickMagicCooldowns(dt) {
+    if (!this._boltCds) return;
+    for (const [k, v] of this._boltCds) {
+      const nv = v - dt;
+      if (nv <= 0) this._boltCds.delete(k); else this._boltCds.set(k, nv);
+    }
+    for (const [k, v] of this._heavyCds) {
+      const nv = v - dt;
+      if (nv <= 0) this._heavyCds.delete(k); else this._heavyCds.set(k, nv);
+    }
+  }
+
+  _updateMagicBolts(simDt) {
+    if (!this._boltPool || simDt <= 0) return;
+    for (const b of this._boltPool) {
+      if (!b.active) continue;
+      b.life -= simDt;
+      if (b.life <= 0) { this._deactivateMagicBolt(b); continue; }
+      if (b.homing && b.targetEnemy && !b.targetEnemy._dead && b.targetEnemy.hp > 0) {
+        const tp = new THREE.Vector3(b.targetEnemy.pos.x, b.targetEnemy.pos.y + 1.05 * (b.targetEnemy.spec?.scale || 1), b.targetEnemy.pos.z);
+        const speed = b.vel.length();
+        const want = tp.sub(b.pos).normalize().multiplyScalar(speed);
+        b.vel.lerp(want, Math.min(1, simDt * 6)).normalize().multiplyScalar(speed);
+      }
+      const ox = b.pos.x, oy = b.pos.y, oz = b.pos.z;
+      const nx = ox + b.vel.x * simDt, ny = oy + b.vel.y * simDt, nz = oz + b.vel.z * simDt;
+      let hit = false;
+      const dirLen = Math.hypot(b.vel.x, b.vel.z) || 1;
+      const dirX = b.vel.x / dirLen, dirZ = b.vel.z / dirLen;
+      for (const f of [0.25, 0.5, 0.75, 1]) {
+        const sx = ox + (nx - ox) * f, sy = oy + (ny - oy) * f, sz = oz + (nz - oz) * f;
+        for (const e of [...this.enemies]) {
+          if (e._dead || e.hp <= 0) continue;
+          const sc = e.spec?.scale || 1;
+          if (Math.hypot(e.pos.x - sx, e.pos.z - sz) <= 0.85 * sc + 0.35 && Math.abs((e.pos.y + 1.0 * sc) - sy) <= 1.7 * sc) {
+            this.damageEnemy(e, b.damage, { finisher: true, dirX, dirZ, knockback: 4.2, healerId: b.healerId });
+            this._burst(sx, sy, sz, 16, [0xfff7dc, 0xffe08a, 0xbfe6ff], 4.4, 4.2, 0.9);
+            this._sfx('hit');
+            this._deactivateMagicBolt(b);
+            hit = true;
+            break;
+          }
+        }
+        if (hit) break;
+      }
+      if (hit) continue;
+
+      let envHit = false;
+      if (this.physics) {
+        if (this.physics.cameraPointBlocked && this.physics.cameraPointBlocked(nx, ny, nz, 0.08)) envHit = true;
+        else if (this.physics.heightAt && ny < this.physics.heightAt(nx, nz)) envHit = true;
+      }
+      if (envHit) {
+        this._burst(nx, ny, nz, 10, [0xffe8a8, 0xfff6d6], 2.8, 3, 0.7);
+        this._deactivateMagicBolt(b);
+        continue;
+      }
+      b.pos.set(nx, ny, nz);
+      b.group.position.set(nx, ny, nz);
+      b.trailT -= simDt;
+      if (b.trailT <= 0) {
+        b.trailT = 0.06;
+        if (!this.noVisuals) this._burst(nx, ny, nz, 1, [0xffe8a8], 0.3, 0.4, 0.42);
+      }
+      if (b.glow) b.glow.scale.setScalar(1 + 0.15 * Math.sin(this.simClock * 30));
+    }
+  }
+
+  _spawnMagicWaveVisual(cx, cy, cz, maxR, dur = 0.55, colorHex = 0xffe9ad) {
+    this._ensureMagicPools();
+    if (this.noVisuals) return;
+    let slot = this._wavePool.find((s) => !s.active) || this._wavePool[0];
+    slot.active = true; slot.t = 0; slot.dur = dur; slot.maxR = maxR; slot.baseY = cy;
+    slot.ring.material.color.setHex(colorHex);
+    slot.pillar.material.color.setHex(colorHex);
+    slot.group.position.set(cx, cy + 0.08, cz);
+    slot.ring.scale.set(1, 1, 1);
+    slot.pillar.scale.set(1, 1, 1);
+    slot.group.visible = true;
+    if (!slot.group.parent) this.scene.add(slot.group);
+  }
+
+  castHeroShockwave({ casterId = 'player', originPos = null, cooldown = 1.65, damage = 92, radius = 12.5, healerId = 'player' } = {}) {
+    this._ensureMagicPools();
+    const cd = this._heavyCds.get(casterId) || 0;
+    if (cd > 0) return { cast: false, cooldown: true, hitCount: 0 };
+    if (casterId === 'player' && (this.playerDownTimer > 0 || this.guardBreakStun > 0)) return { cast: false, busy: true, hitCount: 0 };
+    this._heavyCds.set(casterId, cooldown);
+    const o = originPos || this.playerPos;
+    let hitCount = 0;
+    for (const e of [...this.enemies]) {
+      if (e._dead || e.hp <= 0) continue;
+      const dx = e.pos.x - o.x, dz = e.pos.z - o.z;
+      const d = Math.hypot(dx, dz);
+      if (d <= radius && Math.abs(e.pos.y - o.y) < 9) {
+        const nx = d > 1e-4 ? dx / d : 0, nz = d > 1e-4 ? dz / d : 1;
+        this.damageEnemy(e, damage, { heavy: true, finisher: true, knockback: 11.5, dirX: nx, dirZ: nz, healerId });
+        hitCount++;
+      }
+    }
+    this._spawnMagicWaveVisual(o.x, o.y, o.z, radius, 0.58, 0xffe6a0);
+    this._burst(o.x, o.y + 1.1, o.z, 36, [0xfff7dc, 0xffd97a, 0xbfe6ff], 7.2, 7.5, 1.2);
+    if (casterId === 'player') {
+      this.currentSwing = null; this.queuedLight = false;
+      this.aragorn.swordDrawn = true;
+      this.aragorn.attackKind = 'shockwave';
+      this.aragorn.attackDuration = 0.58;
+      this.aragorn.attackTimer = 0.58;
+      this.shake = Math.max(this.shake, 0.6);
+    } else {
+      this.shake = Math.max(this.shake, 0.22);
+    }
+    this._sfx('magicWave');
+    return { cast: true, hitCount };
+  }
+
+  _wizardParryLightBurst() {
+    const o = this.playerPos;
+    for (const e of [...this.enemies]) {
+      if (e._dead || e.hp <= 0) continue;
+      const dx = e.pos.x - o.x, dz = e.pos.z - o.z;
+      const d = Math.hypot(dx, dz);
+      if (d <= 8.5) {
+        this.damageEnemy(e, 28, { heavy: true, dirX: dx / (d || 1), dirZ: dz / (d || 1), knockback: 8, healerId: 'player' });
+      }
+    }
+    this._spawnMagicWaveVisual(o.x, o.y, o.z, 8.5, 0.4, 0xd8f2ff);
+  }
+
+  _updateMagicFx(dt) {
+    if (!this._wavePool || dt <= 0) return;
+    for (const w of this._wavePool) {
+      if (!w.active) continue;
+      w.t += dt;
+      if (w.t >= w.dur) {
+        w.active = false; w.group.visible = false;
+        if (w.group.parent) w.group.parent.remove(w.group);
+        continue;
+      }
+      const k = w.t / w.dur;
+      const ease = 1 - (1 - k) * (1 - k);
+      const r = Math.max(0.2, w.maxR * ease);
+      w.ring.scale.set(r, 1, r);
+      w.ring.material.opacity = Math.pow(1 - k, 1.3) * 0.85;
+      const h = Math.max(0.3, 9 * (1 - k * 0.8));
+      w.pillar.scale.set(r * 0.52, h, r * 0.52);
+      w.pillar.position.y = h * 0.5;
+      w.pillar.material.opacity = Math.pow(1 - k, 2) * 0.36;
+    }
+  }
+
+  allyMeleeStrike({ casterId = 'hero2', originPos = null, yaw = 0, damage = 30, heavy = false, finisher = false, reach = 3.8, healerId = null } = {}) {
+    const o = originPos || this.playerPos;
+    const fx = Math.sin(yaw), fz = Math.cos(yaw);
+    let hit = 0;
+    for (const e of [...this.enemies]) {
+      if (e._dead || e.hp <= 0) continue;
+      const dx = e.pos.x - o.x, dz = e.pos.z - o.z;
+      const d = Math.hypot(dx, dz);
+      if (d > reach + 0.5 || d < 1e-4) continue;
+      const dot = (dx * fx + dz * fz) / d;
+      if (dot < 0.15 && d > 1.2) continue;
+      this.damageEnemy(e, damage, { heavy, finisher: heavy || finisher, dirX: dx / d, dirZ: dz / d, knockback: heavy ? 7 : 2.6, healerId: healerId || casterId });
+      hit++;
+    }
+    this.spawnSlashAt(o, yaw, heavy ? 'heavy' : 'light', heavy ? 0 : 1);
+    if (hit > 0) this._sfx('hit'); else this._sfx('swing');
+    return hit;
+  }
+
   getHUDState() {
     const b = this.boss;
     const bossInfo = b && b.hp > 0 && !b._dead ? { nameEn: b.nameEn, nameZh: b.nameZh, hp: b.hp, maxHp: b.maxHp } : null;
@@ -2494,6 +2887,9 @@ export class CombatManager {
     return {
       hp: this.playerHp,
       maxHp: this.playerMaxHp,
+      killHealRatio: this.killHealRatio,
+      hpRegenRatioPerSec: this.hpRegenRatioPerSec,
+      killHeals: this.killHealCount,
       stamina: this.playerStamina,
       maxStamina: this.maxStamina,
       kills: this.kills,
@@ -2534,7 +2930,7 @@ export class CombatManager {
       const ctx = this._sfxCtx;
       if (ctx.state === 'suspended' && ctx.resume) ctx.resume().catch(() => {});
       const now = ctx.currentTime;
-      const minGap = { swing: 0.08, heavySwing: 0.12, hit: 0.05, shieldBreak: 0.08, parry: 0.1, block: 0.08, clack: 0.06, stud: 0.06, warHorn: 3.5 }[kind] ?? 0.05;
+      const minGap = { swing: 0.08, heavySwing: 0.12, hit: 0.05, shieldBreak: 0.08, parry: 0.1, block: 0.08, clack: 0.06, stud: 0.06, warHorn: 3.5, magicBolt: 0.08, magicWave: 0.25 }[kind] ?? 0.05;
       const last = this._sfxLast.get(kind) ?? -99;
       if (now - last < minGap) return;
       this._sfxLast.set(kind, now);
@@ -2575,6 +2971,15 @@ export class CombatManager {
           tone('triangle', 620, 380, now, 0.3, 0.4);
           tone('triangle', 910, 540, now, 0.28, 0.3);
           tone('sine', 1380, 700, now, 0.25, 0.22);
+          break;
+        case 'magicBolt':
+          tone('sine', 880, 1560, now, 0.18, 0.32);
+          tone('triangle', 1320, 1980, now, 0.14, 0.18);
+          break;
+        case 'magicWave':
+          tone('sine', 220, 52, now, 0.55, 0.8);
+          tone('triangle', 440, 110, now, 0.45, 0.4);
+          noise('lowpass', 1400, 180, now, 0.5, 0.55, 0.9);
           break;
         case 'parry':
           tone('sine', 1240, 1230, now, 0.45, 0.45);
@@ -2618,6 +3023,13 @@ export class CombatManager {
     dt = Number(dt) || 0;
     if (dt <= 0) return;
     dt = Math.min(dt, 0.1);
+
+    if (this.playerHp > 0 && this.playerDownTimer <= 0 && this.playerHp < this.playerMaxHp) {
+      const regenAmt = this.playerMaxHp * this.hpRegenRatioPerSec * dt;
+      const beforeRegen = this.playerHp;
+      this.playerHp = Math.min(this.playerMaxHp, this.playerHp + regenAmt);
+      this.totalRegenHp += this.playerHp - beforeRegen;
+    }
 
     if (playerPos && playerPos.isVector3 && playerPos !== this.playerPos) this.playerPos = playerPos;
     if (typeof opts.camYaw === 'number') this.lastCamYaw = opts.camYaw;
@@ -2695,6 +3107,10 @@ export class CombatManager {
       this._updateProjectiles(dt);
       }
     }
+
+    this._tickMagicCooldowns(dt);
+    this._updateMagicBolts(paused ? 0 : dt);
+    this._updateMagicFx(dt);
 
     // Decrement player combat timers after AI/impact checks so fresh parry & i-frame windows apply on their input frame
     if (this.parryTimer > 0) this.parryTimer = Math.max(0, this.parryTimer - dt);

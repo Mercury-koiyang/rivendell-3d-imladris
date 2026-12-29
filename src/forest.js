@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { inMinasTirithRect } from './minas-tirith-geo.js';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { taperedBranch } from './architecture-detail.js';
 import { sampleWatercourse, waterSurfaceAt, riverCenterZ, riverHalfWidth, riverWaterY, noise2, PLAYABLE_RADIUS, FORD_CENTER } from './physics.js';
@@ -334,6 +335,7 @@ export function populateForest({ scene, T, physics, clearOfBuildings, extraClear
   const tmpColor = new THREE.Color();
 
   function addTree(x, z, opts = {}) {
+    if (inMinasTirithRect(x, z, 8)) return false;
     if (extraClear && !extraClear(x, z)) return false;
     const r = Math.hypot(x, z + 15);
     if (r > 1485 || Math.abs(x) > 1490 || Math.abs(z) > 1490) return false;

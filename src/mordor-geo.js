@@ -4,7 +4,7 @@
 
 export const MORDOR_RECT = { x0: 60, x1: 2020, z0: 70, z1: 2340 };
 export const ORODRUIN = { x: 1100, z: 1410, baseR: 205, craterR: 23, baseY: 40, height: 315, lavaY: 323 };
-export const BARAD_DUR = { x: 1325, z: 1255, groundY: 128, floorY: 128.2, westGateX: 1270, outerPlinthX: 1248, crownY: 560, eyeY: 578 };
+export const BARAD_DUR = { x: 1325, z: 1255, groundY: 128, floorY: 128.2, westGateX: 1270, outerPlinthX: 1248, crownY: 560, eyeY: 628 };
 export const MORANNON = { x: 960, z: 920, x0: 822, x1: 1098, gateX0: 940, gateX1: 980, wallH: 46 };
 export const ISENMOUTHE = { x: 960, z: 1150, ditchZ0: 1158, ditchZ1: 1172, bridgeY: 30.2 };
 export const MINAS_MORGUL = { x: 655, z: 1490, y: 22 };
@@ -584,6 +584,14 @@ for (const [routeId, spec] of Object.entries(BUILT_RAMP_ROUTES)) {
   }
 }
 
+export function registerBuiltRampPolyline(routeId, pts, width = 7.2) {
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1];
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    BUILT_RAMP_INDEX.push({ routeId, ax: a[0], az: a[1], ay: a[2], dx, dz, dy: b[2] - a[2], l2: dx * dx + dz * dz, halfW: width * 0.5 });
+  }
+}
+
 export const LAVA_POOLS = [
   { x: 1312, z: 1588, r: 15, y: 36 },
   { x: 1238, z: 1590, r: 14, y: 34 },
@@ -954,10 +962,18 @@ export function mordorAtmosphere(x, z) {
     const interiorAsh = 0.92 * (1 - smoothstep(260, 520, interiorD)) + 0.62 * (1 - smoothstep(360, 640, interiorD));
     ash = clamp(Math.max(corridorAsh * (0.35 + 0.65 * corridorW), interiorAsh, 0.55 * corridorW) * smoothstep(225, 265, r0), 0, 1);
   }
-  const marsh = clamp(1 - smoothstep(50, 115, Math.hypot(x - 605, z - 640)), 0, 1);
-  const morgul = clamp(1 - smoothstep(50, 115, Math.hypot(x - 660, z - 1480)), 0, 1);
-  const desolate = clamp(smoothstep(170, 420, r0) * 0.55 + ash * 0.65, 0, 1);
-  return { ash, marsh, morgul, desolate };
+  let marsh = clamp(1 - smoothstep(50, 115, Math.hypot(x - 605, z - 640)), 0, 1);
+  let morgul = clamp(1 - smoothstep(50, 115, Math.hypot(x - 660, z - 1480)), 0, 1);
+  let desolate = clamp(smoothstep(170, 420, r0) * 0.55 + ash * 0.65, 0, 1);
+  let gondor = 0;
+  if (GONDOR_GREEN) {
+    gondor = clamp(1 - smoothstep(GONDOR_GREEN.innerR, GONDOR_GREEN.outerR, Math.hypot(x - GONDOR_GREEN.cx, z - GONDOR_GREEN.cz)), 0, 1);
+    ash *= 1 - 0.96 * gondor;
+    marsh *= 1 - 0.9 * gondor;
+    morgul *= 1 - 0.95 * gondor;
+    desolate *= 1 - 0.85 * gondor;
+  }
+  return { ash, marsh, morgul, desolate, gondor };
 }
 
 export function mordorWaterAt(x, z) {
@@ -1030,6 +1046,19 @@ const PLAY_CAPSULES = [
   { routeId: 'westReturn', index: makeRouteIndex({ westReturn: WEST_RETURN_TRAIL }), pts: WEST_RETURN_TRAIL },
 ];
 const PLAY_CAPSULE_R = 85;
+let GONDOR_GREEN = null;
+
+export function registerPlayableCircle(cx, cz, r) {
+  PLAY_SHAPES.push({ kind: 'circle', cx, cz, r });
+}
+
+export function registerPlayableCapsuleRoute(routeId, pts, radius = null) {
+  PLAY_CAPSULES.push({ routeId, index: makeRouteIndex({ [routeId]: pts }), pts, r: radius || PLAY_CAPSULE_R });
+}
+
+export function setGondorGreenPocket(cfg) {
+  GONDOR_GREEN = cfg || null;
+}
 
 export function inPlayableUnion(x, z) {
   for (const c of PLAY_SHAPES) {
@@ -1037,7 +1066,7 @@ export function inPlayableUnion(x, z) {
     if (dx * dx + dz * dz <= c.r * c.r) return true;
   }
   for (const cap of PLAY_CAPSULES) {
-    if (closestOnIndex(x, z, cap.index).d <= PLAY_CAPSULE_R) return true;
+    if (closestOnIndex(x, z, cap.index).d <= (cap.r || PLAY_CAPSULE_R)) return true;
   }
   return false;
 }
@@ -1058,7 +1087,7 @@ export function mordorPlayableClamp(obj) {
     const near = closestOnIndex(ox, oz, cap.index);
     const dx = ox - near.qx, dz = oz - near.qz;
     const d = near.d || 1;
-    const rr = PLAY_CAPSULE_R - 0.01;
+    const rr = (cap.r || PLAY_CAPSULE_R) - 0.01;
     candidates.push([near.qx + (dx / d) * rr, near.qz + (dz / d) * rr]);
     candidates.push([near.qx + (dx / d) * rr * 0.5, near.qz + (dz / d) * rr * 0.5]);
     for (const p of cap.pts) candidates.push([p[0], p[1]]);
