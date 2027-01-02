@@ -57,7 +57,7 @@ An unofficial, non-commercial fan tribute built with Three.js: explore **Rivende
 | `C`（或 `Bird View` 按钮） | Cinematic bird's-eye mode · 鸟瞰模式（`WASD` 平移、左键环绕、右键平移、滚轮缩放） |
 | `1` `2` `3` `4` `5`（或底部 5 个按钮） | Bird presets · 5 个电影鸟瞰机位：瑞文戴尔全景、魔多双地标、黑门、两境同框、**米那斯提利斯白城全景**（第 5 个，快捷键 `5`） |
 | `V` | Cycle art style · 切换画风（彩铅、石墨铅笔、线稿、彩色 3D） |
-| `Q` | Cycle detail quality · 切换画质：`High`（默认高清超采样）/ `Ultra`（10× 像素采样）/ `Balanced`（笔记本流畅档） |
+| `Q` | Cycle detail quality · 切换画质：`High`（高清颜色超采样 + 紧致 2048 阴影）/ `Ultra`（10× 颜色采样 + 4096 阴影）/ `Balanced`（流畅档 + 1536 阴影） |
 | `P` | Save 10× pixel-area coloured-pencil PNG · 导出 10 倍像素量的高清彩铅 PNG |
 | `Esc` | Close dialogue / clear block · 关闭对话、取消格挡 |
 
@@ -123,7 +123,7 @@ An unofficial, non-commercial fan tribute built with Three.js: explore **Rivende
 - **末日火山 Orodruin 与萨马斯瑙尔**：可沿 Door Causeway 螺旋坡道步行进入隧道与 16 边形火殿，跨过 26 m 深裂隙上的石桥直达悬崖观景台 POI；火山灰柱与熔岩流按山口来源 → 熔岩槽 → 山脚冷却池布置。
 - **米那斯魔古、奇立斯乌苟与希洛布巢穴**：苍白尸光信标塔与白石桥、三层棱堡折返石阶（实测登至约 125 m）、岩拱洞与蛛丝幽光（环境探索空间，不含巨型蜘蛛 Boss 战）；努伦海远眺与奴工农田（书籍补齐）。
 - **8 类敌兵**：Snaga、魔多半兽人步兵、弓兽人（预警带与真实弹道）、魔古尔强兽人、Uruk 头目、食人妖、格斯摩格与索伦之口，加上夏格拉/戈巴格具名哨将。击杀爆散成乐高积木零件与金色小颗粒（无血腥红块），金粒磁吸回收。魔多红眼旗徽与艾辛格白手旗徽严格区分；东方人与哈拉德林人是人类，不塞进兽人小兵。
-- **7 座战营争夺循环**：多波次守军 → 摧毁魔眼红眼旗（`E` 或重击）→ 换白树旗 + 生命上限 `+10` + 重生营地 + Revisit 再战。
+- **7 座战营争夺与永久解放**：有限三波守军（`8 / 10 / 10`）→ 摧毁魔眼红眼旗（`E` 或重击）→ 换白树旗 + 生命上限 `+10` + 永久安全营地；已击败敌军不再复活，玩家仍可重生与休整。
 
 ### 8. 背景音乐与导入魔戒原声
 
@@ -156,6 +156,32 @@ An unofficial, non-commercial fan tribute built with Three.js: explore **Rivende
 - **Art direction**: WebGL colour-pencil and ink post-process with cross-hatching, paper grain, normal/depth ink outlines and MSAA. Custom white ashlar masonry texture for Minas Tirith keeps white walls bright but never clipped/burnt-out; deep slate-blue roofs, crimson & navy White-Tree heraldry, warm timber and farmland greens add colour-pencil palette richness.
 - **White Tree interaction**: in the Court of the Fountain press `E` at the White Tree POI to swap between the withered Third Age tree (plain white Steward's banner on the tower) and the blooming Mindolluin sapling (white blossoms + royal White-Tree & Seven-Stars banner) with lore cards citing *The Return of the King* VI.5.
 - **10× PNG export (`P`)**: renders offscreen at `√10` linear scale (`4553×2846` on a `1440×900` viewport = **9.998× pixel area**) and downloads a PNG sketch.
+
+### Rendering & collision refinement
+
+- High keeps supersampled colour and 4× scene MSAA; the normal target is independent (`0.58×` linear dimensions). Ultra keeps 10× colour sampling and `P` exports a genuinely rendered 10× pixel-area PNG on a 1440×900 viewport. Very large displays use a truthful GPU-safe scale in the filename/toast.
+- Screen-projected and per-plant LOD reduces redundant normal and tiny-shadow draws. Approaching restores original colour layers, normals and shadows; teleporting, bird/explore switches and quality changes refresh immediately.
+- High / Ultra / Balanced use `2048 / 4096 / 1536` shadow maps with a tighter local camera and scheduled refreshes (`12 Hz` on foot, `6 Hz` in bird view).
+- Continuous player/companion movement and camera sweeps handle thin walls, rotated boxes, cylinders, terrain, water and low ceilings. Wall-facing cameras choose safe orbits instead of entering the avatar.
+- Regression scripts include `verify-camera-boom.mjs`, `verify-combat-separation.mjs`, `verify-collision-continuous.mjs`, `verify-render-optimization.mjs`, `verify-rock-lod.mjs` and `verify-forest-batching.mjs`.
+
+### Finite warbands and canon-inspired techniques
+
+- **Larger but finite armies**: every camp now fields **8 / 10 / 10** enemies across three waves, **28 per camp and 196 across all seven camps**, mixing melee, shield and bow troops with named captains. Named sentinels remain defeated; liberated camps and their White Tree banners never reset. `revisitCamp` and the HUD no longer offer a reset, while player respawn and camp rest continue.
+- **Seven researched combinations** (game combat reconstructions, not a claimed canonical spell list):
+
+| Hero | Input | Technique | Book/film basis |
+| --- | --- | --- | --- |
+| Aragorn | `G → G → R` | King’s Cleave · 王剑连斩 | Andúril swordsmanship and direct counterattacks |
+| Aragorn | `R → G` | Weathertop Torch · 风云顶火把 | Short forward cone with a visible hand-held burning brand; inspired by Strider’s real flaming wood, not a fire spell |
+| Aragorn | `RMB` parry → `G` | Ranger’s Counter · 游侠反击 | Physical sword counter, no magic |
+| Aragorn | `X` → `G` | Strider’s Lunge · 神行客突刺 | Ranger mobility and a forward thrust |
+| Gandalf | `G` → `R` | Flame of Anor · Surge 安诺之火连击 | Servant of the Secret Fire / staff shockwave |
+| Gandalf | `RMB` parry → `G` | Blinding Radiance · 白骑士圣光 | Bright staff flash and sunrise-blinding film charge |
+| Gandalf | `X` → `G` | Glamdring Lunge · 敌击剑突进 | Glamdring melee strike with sword draw/return animation |
+
+- **Sources read for this pass**: [A Knife in the Dark](https://tolkiengateway.net/wiki/A_Knife_in_the_Dark), [The Bridge of Khazad-dûm](https://tolkiengateway.net/wiki/The_Bridge_of_Khazad-d%C3%BBm), [Helm’s Deep chapter](https://tolkiengateway.net/wiki/Helm%27s_Deep_(chapter)), [Fellowship film scene 23](https://www.tk421.net/lotr/film/fotr/23.html), [Two Towers film scene 29](https://www.tk421.net/lotr/film/ttt/29.html). Exact interpretation notes are in `research/canon-combat-research.md`.
+- **Real browser verification**: all seven inputs work, Glamdring returns to its sheath, actual waves contain `8/10/10`, camps remain liberated, and the larger-wave combat scene measures **60.4 fps** on the target integrated GPU (`research/e2e-canon-combat.json`).
 
 ### Evidence & attribution rules on every map card
 
@@ -198,10 +224,10 @@ Tested in headless Microsoft Edge (WebGL 2 on ANGLE D3D11, **Intel Arc 140T inte
   - **Legacy Mordor & Rivendell regression suites still green after Gondor/party additions**:
     - **76/76 zones** teleport to their own zone with **0 player `pointBlocked` and 0 camera `cameraPointBlocked`**; 15 Rivendell NPCs intact; `gl.getError() === 0`, **0 JS errors, 0 failed network assets**.
     - **Continuous no-teleport walking marches**: Dead Marshes → Black Gate (`openAngle` max 1.5) → Isenmouthe bridge (`minY = 30.073 m`) **15/15**; Sauron's Road → Barad-dûr causeway & west gate into central avenue (`1299.7, 128.2, 1255`) **20/20**; Door Causeway **11/11** and chasm bridge **2/2 (`minY = 152.34 m`)**; White Bridge **2/2 (`minY = 20.569 m`)**; Cirith Ungol switchbacks **13/13** (max `y ≈ 124.88 m`).
-    - **Real-input combat & camp lifecycle**: real `KeyG` kills → LEGO bricks & studs recycle to 0 after 8 s; real `KeyR` breaks shield (`0 → 1`); timed parry → `parries + 1`, **0 HP lost**, attacker `stagger`; block reduces hit to **2.4 HP** chip; dodge i-frame → **0 HP lost**; AI attack token cap observed (`maxGlobalWindupOrStrike = 2`, ≤ 3 cap); bird view & open map keep HP untouched. Camp `contested → liberated` via real `E` grants max HP `120 → 130`, liberation rune card, full-HP respawn within `7.63 m` of camp, Revisit resets to `contested`.
+    - **Real-input combat & camp lifecycle**: real `KeyG` kills → LEGO bricks & studs recycle to 0 after 8 s; real `KeyR` breaks shield (`0 → 1`); timed parry → `parries + 1`, **0 HP lost**, attacker `stagger`; block reduces hit to **2.4 HP** chip; dodge i-frame → **0 HP lost**; AI attack token cap observed (`maxGlobalWindupOrStrike = 2`, ≤ 3 cap); bird view & open map keep HP untouched. Camp `contested → liberated` via real `E` grants max HP `120 → 130`, liberation rune card, full-HP respawn within `7.63 m` of camp; the compatibility revisit guard now preserves `liberated` permanently and defeated camp enemies never respawn.
     - **Rune choreography & accessibility**: all 4 skins (`elven`, `mordor`, `morgul`, `liberation`) reach `opacity: 1` and `blur(0px)` and auto-remove; `prefers-reduced-motion` shows immediate `opacity: 1` text and cleans up by `hold + 180 ms`.
     - **Map, bird presets, music & real PNG download**: real tab clicks show **76 / 23 / 20 / 33** cards and map canvas fits modal first screen; all **5** bird presets enter bird view via real button clicks (with `minas_tirith` preset camera error `0.0 m` from expected pose); music off by default (`ctx === null`), button starts running Web Audio synth without `<audio>` overlap, dropdown switches modes and off disables cleanly; real `P` PNG download produces **`4553×2846`** file = **`9.998×`** pixel area.
-    - **Legacy Mordor/rivendell perf on High** in this same production preview run: Rivendell explore ~`35.1` fps avg, Morannon explore ~`41.7` fps avg, Mordor Vista bird High ~`21.1` fps avg (part2 JSON recorded `errors=0`, `failedAssets=0`).
+    - **Legacy Mordor/rivendell perf on High** in this same production preview run: Rivendell explore ~`32.3` fps avg, Morannon explore ~`28.0` fps avg, Mordor Vista bird High ~`22.6` fps avg (part2 JSON recorded `errors=0`, `failedAssets=0`).
 
 - **White City & character system specific checks already verified**:
   - **33/33 Gondor zones** (and **76/76 all zones**) teleport to their own zone with **0 player `pointBlocked` and 0 camera `cameraPointBlocked`**; every zone's `camYaw/camPitch/camDist` and camera position are finite (explicit `Number.isFinite` guard after catching a NaN camYaw during development).
@@ -213,7 +239,7 @@ Tested in headless Microsoft Edge (WebGL 2 on ANGLE D3D11, **Intel Arc 140T inte
     - South-Harlond road → bank ramp → **Harlond quay → timber pier → gangplank → ship deck** (`y = 10.4 m`).
     - **Tower of Ecthelion interior spiral stair**: ground floor → Palantír high chamber (`y = 162.0 m`, ascent 312 steps) **and back down** to `y = 138.0 m` (descent 306 steps).
   - **Real-input browser checks**: kill heal restores `+60 HP` (`30 → 94.3` with `+60 HP` float text), passive regen `40 → 43.60` over 1.0 s (3% of 120); real `KeyK` switches to Gandalf (HUD/combat rig sync), `KeyG` bolt kills orc at range, `KeyR` shockwave clears nearby orcs and heals; `KeyY` enables Duo with both rigs visible and companion HP bar; `KeyE` revives downed companion (`0 → 78 HP`); real `ArrowUp` with P2 on moves only companion (`dz = -4.27 m`) and never enters P1 `keys`; `KeyC` bird view with all 5 preset buttons clickable and `minas_tirith` preset active; music `Gondor` option selected and scheduled cleanly; `gl.getError() === 0`, **0 JS errors, 0 failed network requests**.
-- **Node suites passing** (final full run logged before publish): `verify-mordor-geo.mjs`, `verify-physics-hash.mjs`, `verify-batcher-gate.mjs`, `verify-fortresses-layout.mjs` (`eyeY=628` checks), `verify-mordor-terrain.mjs` (4,990 instanced Mordor props 0 violations, Rivendell forest trunks 0 violations after excluding Tirith rect), `verify-orc-combat.mjs` (16/16), `verify-heal-gandalf.mjs` (7/7), `verify-runes-audio.mjs` (10/10 incl. Gondor score pre-init safety & mock Web Audio scheduling, legacy Elven rune HTML byte-identical), `verify-minas-geo-zones.mjs` (10/10), `verify-minas-tirith.mjs` (full scene + walks + 33 zone cameras + White Tree toggle + bird NDC HUD-safe check), `verify-party-gandalf.mjs` (10/10 Party/Duo/P2/HP-memory tests).
+- **Node suites passing** (final full run logged before publish): `verify-mordor-geo.mjs`, `verify-physics-hash.mjs`, `verify-batcher-gate.mjs`, `verify-fortresses-layout.mjs` (`eyeY=628` checks), `verify-mordor-terrain.mjs` (4,990 instanced Mordor props 0 violations, Rivendell forest trunks 0 violations after excluding Tirith rect), `verify-orc-combat.mjs` (16/16), `verify-heal-gandalf.mjs` (7/7), `verify-runes-audio.mjs` (10/10 incl. Gondor score pre-init safety & mock Web Audio scheduling, legacy Elven rune HTML byte-identical), `verify-minas-geo-zones.mjs` (10/10), `verify-minas-tirith.mjs` (full scene + walks + 33 zone cameras + White Tree toggle + bird NDC HUD-safe check), `verify-party-gandalf.mjs` (10/10 Party/Duo/P2/HP-memory tests), plus `verify-camera-boom.mjs`, `verify-combat-separation.mjs`, `verify-collision-continuous.mjs`, `verify-render-optimization.mjs`, `verify-rock-lod.mjs`, `verify-forest-batching.mjs`, `verify-finite-camps.mjs`, `verify-combat-techniques.mjs`, `verify-technique-actions.mjs`, `verify-combat-edge-cases.mjs` (stamina, fast input buffers, cancellation, sheath/reset, projectile healer identity and torch prop lifecycle) and `verify-torch-arm-animation.mjs` (visible raised burning-brand pose).
 
 ### Final measured FPS on Intel Arc 140T (iGPU, ANGLE D3D11, 1440×900 viewport)
 
@@ -221,13 +247,13 @@ Measured with real `requestAnimationFrame` frame counting over ~3.2 s per scene 
 
 | Scene | Quality mode | Measured FPS |
 | --- | --- | --- |
-| Minas Tirith White City bird vista (preset 5) | High (default) | **23.7 fps** |
-| Minas Tirith Court of the Fountain explore | High | **41.8 fps** |
-| Duo battle with 10 orcs + magic effects | High | **27.2 fps** |
-| Minas Tirith White City bird vista (preset 5) | Balanced (`Q` cycles High → Ultra → Balanced) | **27.9 fps** |
-| Minas Tirith Court of the Fountain explore | Balanced | **59.8 fps** |
+| Minas Tirith White City bird vista (preset 5) | High (default) | **36.0 fps** |
+| Minas Tirith Court of the Fountain explore | High | **48.3 fps** |
+| Duo battle with 10 orcs + magic effects | High | **28.7 fps** |
+| Minas Tirith White City bird vista (preset 5) | Balanced (`Q` cycles High → Ultra → Balanced) | **36.1 fps** |
+| Minas Tirith Court of the Fountain explore | Balanced | **64.6 fps** |
 
-Notes: `High` renders supersampled pencil buffers (`sketch.ss = 1.4`, pixel ratio up to 1.5, 2048 shadow map). Switching to `Balanced` raises close-quarters White City exploration to ~59.8 fps on the same integrated GPU. Discrete GPUs will be substantially faster. Wide bird vistas are fill/shadow bound across all three large realms simultaneously present in the world.
+Notes: `High` renders supersampled pencil buffers (`sketch.ss = 1.4`, independent `0.58×` normal target, pixel ratio up to 1.5, tighter 2048 shadow map at up to 12 Hz). Switching to `Balanced` raises close-quarters White City exploration to **64.6 fps** on the same integrated GPU. Additional final stress scenes: Rivendell explore **32.3 fps**, Morannon explore **28.0 fps**, Mordor Vista bird **22.6 fps**, heavier Gorgoroth 12-orc combat **17.8 fps**, and the new finite 10-orc wave **60.4 fps**. Discrete GPUs will be substantially faster.
 
 ### Scope & honest limitations
 
@@ -252,7 +278,7 @@ To publish on your own GitHub Pages (project site under `/<repo>/`):
 2. Run `npm run build` and copy the contents of `dist/` (including fonts and assets) plus an empty `.nojekyll` file onto the root of the `gh-pages` branch.
 3. In GitHub repository **Settings → Pages**, choose **Deploy from a branch**, branch `gh-pages`, folder `/ (root)`. Your site will be live at `https://<username>.github.io/<repo>/`.
 
-`src/` overview: `world.js` (Rivendell architecture + module assembly), `landscape.js`, `geology.js`, `forest.js`, `water.js` (valley terrain, flora, Bruinen water graph), `mordor-geo.js` (pure-math Mordor layout, heights, lava/water routes, playable-union hooks), `mordor-terrain.js`, `mordor-materials.js`, `mordor-gate.js`, `mordor-fortresses.js`, `mordor-zones.js`, `minas-tirith-geo.js` (pure-math White City rings, gates, roads, Anduin, Rammas, natural/target heights & walk polylines), `minas-tirith-sites.js` (non-overlapping OBB site planner & prop spots), `minas-tirith-world.js` (full 3D builder, interiors, sliding gates, White Tree toggle, ships), `minas-tirith-zones.js` (33 Gondor zones & 5th bird preset), `physics.js` (spatial-hash OBB/cylinder/platform collision & camera probes), `batcher.js` (`SpatialBatcher` & instanced buckets), `combat.js` (combat, Gandalf magic, multi-hero target selection, heal rules), `gandalf.js` (White Wizard minifig rig, staff/ward animations), `party.js` (hero switching, per-hero HP, Duo AI companion, P2 keyboard, revive), `aragorn.js`, `orc-minifig.js`, `runes.js` + `runes-mordor.css`, `audio.js` (Web Audio Elven / Gondor / Mordor synth & crossfades), `sketch.js` (coloured-pencil post-process), `main.js` (UI, input, map, bird camera, atmosphere, game loop).
+`src/` overview: `world.js` (Rivendell architecture + module assembly), `landscape.js`, `geology.js`, `forest.js`, `water.js` (valley terrain, flora, Bruinen water graph), `mordor-geo.js` (pure-math Mordor layout, heights, lava/water routes, playable-union hooks), `mordor-terrain.js`, `mordor-materials.js`, `mordor-gate.js`, `mordor-fortresses.js`, `mordor-zones.js`, `minas-tirith-geo.js` (pure-math White City rings, gates, roads, Anduin, Rammas, natural/target heights & walk polylines), `minas-tirith-sites.js` (non-overlapping OBB site planner & prop spots), `minas-tirith-world.js` (full 3D builder, interiors, sliding gates, White Tree toggle, ships), `minas-tirith-zones.js` (33 Gondor zones & 5th bird preset), `physics.js` (spatial-hash OBB/cylinder/platform collision & camera probes), `batcher.js` (`SpatialBatcher` & instanced buckets), `combat.js` (combat, Gandalf magic, multi-hero target selection, heal rules), `combat-techniques.js` (timed input sequences and one-use technique windows), `gandalf.js` (White Wizard minifig rig, staff/ward animations), `party.js` (hero switching, per-hero HP, Duo AI companion, P2 keyboard, revive), `aragorn.js`, `orc-minifig.js`, `runes.js` + `runes-mordor.css`, `audio.js` (Web Audio Elven / Gondor / Mordor synth & crossfades), `sketch.js` (coloured-pencil post-process), `main.js` (UI, input, map, bird camera, atmosphere, game loop).
 
 ### Rights & fan disclaimer
 
@@ -266,3 +292,4 @@ Applied guidance retrieved during the Mordor and Gondor/party phases (`research/
 
 - **`large-scene-rendering` — batch static geometry and instance repeats.** Guidance quote: *"Reduce the number of calls: sort objects by material, merge static meshes that share a material into one buffer, and use instancing where meshes repeat."* Applied in `src/batcher.js` (`SpatialBatcher` merges static boxes/cylinders/struts into spatially partitioned, material-grouped buffers) and in `src/minas-tirith-world.js` (the entire White City's 208 houses, ring walls, gates, furniture and 520 Pelennor trees are pushed through a material-sorted spatial batcher with 240 m cells for coarse frustum culling and low draw-call count rather than thousands of individual meshes), `src/combat.js` (instanced spark pool, pooled LEGO brick meshes and pooled orc rigs) and `src/mordor-terrain.js` (instanced crags/boulders/slag/trees). Distance-based `userData.maxViewDistance` culling also hides far detail meshes/props on CPU.
 - **`motion` — compositor-friendly continuous loops and kept final state.** Guidance quotes: *"Prefer to animate `opacity` and `transform` (including individual transform properties, e.g. `translate` instead of `left/right/top/bottom`) to ensure animations stay on the compositor thread."* and *"Keep the final state: When you turn off an animation, make sure the element still ends in its final state, so content isn't left hidden (for example, at `opacity: 0`)"*. Applied in `src/runes-mordor.css` (ember, wisp, halo and watermark loops animate only `transform` and `opacity`) and in the new healing HUD feedback in `src/style.css` (`#heal-vignette` uses only an `opacity` transition, and `healFloatUp` for `.heal-float.pop` animates only `translate3d` and `opacity`). Under `@media (prefers-reduced-motion: reduce)` the rune skins explicitly set `opacity: 1 !important; stroke-dashoffset: 0 !important; animation: none !important` (matching the rule to only dampen/disable spatial motion while keeping text visible) and the heal-float pop switches to a short non-spatial `opacity` transition back to its resting hidden state when the JS timer removes `.pop`. Keyboard focus visibility on new party buttons (`.party-btn:focus-visible` outline) also preserves non-hidden focus indicators.
+- **`large-scene-rendering` — CPU visibility work in the WebGL2 refinement.** I kept the existing WebGL2 renderer and added screen-projected bounding-sphere/per-plant detail selection plus larger forest instance batches, reducing redundant normal and shadow draws without migrating frameworks. Guidance quote: *"WebGL 2 has no compute shaders or indirect draws, so cull on the CPU, for example against a bounding-volume hierarchy, and draw only the visible objects."*

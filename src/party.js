@@ -83,6 +83,8 @@ export class PartyManager {
     c.lockTarget = null;
     c.rollTimer = 0;
     c.parryTimer = 0;
+    this.combat.resetTechniqueChain?.();
+    for (const h of Object.values(this.heroes)) h.rig.resetGlamdring?.();
   }
 
   switchHero() {
@@ -419,7 +421,13 @@ export class PartyManager {
 
   onAllyKillHeal(healerId, amount) {
     const h = this.heroes[healerId];
-    if (!h || !this.duo || h.id === this.activeId || h.down) return 0;
+    if (!h || !this.duo || h.down) return 0;
+    if (h.id === this.activeId) {
+      const before = this.combat.playerHp;
+      this.combat.playerHp = Math.min(this._maxHp(), before + amount);
+      this.combat._burst?.(h.pos.x, h.pos.y + 1.2, h.pos.z, 14, [0xbff0b8, 0xffe6a3], 2.8, 3, 0.8);
+      return this.combat.playerHp - before;
+    }
     const before = h.hp;
     h.hp = Math.min(this._maxHp(), h.hp + amount);
     this.combat._burst?.(h.pos.x, h.pos.y + 1.2, h.pos.z, 14, [0xbff0b8, 0xffe6a3], 2.8, 3, 0.8);
@@ -447,6 +455,7 @@ export class PartyManager {
   }
 
   onPlayerTeleported(pos) {
+    for (const h of Object.values(this.heroes)) h.rig.resetGlamdring?.();
     const a = this.active;
     a.pos.copy(pos); a.hp = this.combat.playerHp;
     if (this.duo) {
@@ -473,8 +482,8 @@ export class PartyManager {
     const sup = this.physics.supportAt(nx, nz, refY, 0.68);
     const stepUp = sup - refY;
     if (stepUp <= 0.72) {
-      const cand = new THREE.Vector3(nx, refY, nz);
-      this.physics.resolveHorizontal(cand, 0.36, 1.82);
+      const cand = new THREE.Vector3(h.pos.x, refY, h.pos.z);
+      this.physics.moveHorizontal(cand, vx * dt, vz * dt, 0.36, 1.82, 0.08);
       const candSup = this.physics.supportAt(cand.x, cand.z, refY, 0.68);
       if (candSup - refY <= 0.85) {
         h.pos.x = cand.x; h.pos.z = cand.z;
@@ -496,8 +505,8 @@ export class PartyManager {
       const pull = (dP1 - 24) * 3.0 * dt;
       const f = Math.min(1, pull / (dP1 || 1));
       const tx = h.pos.x - dx * f, tz = h.pos.z - dz * f;
-      const cand = new THREE.Vector3(tx, h.pos.y, tz);
-      this.physics.resolveHorizontal(cand, 0.36, 1.82);
+      const cand = new THREE.Vector3(h.pos.x, h.pos.y, h.pos.z);
+      this.physics.moveHorizontal(cand, tx - h.pos.x, tz - h.pos.z, 0.36, 1.82, 0.08);
       h.pos.x = cand.x; h.pos.z = cand.z;
     }
     return Math.hypot(h.vx, h.vz);

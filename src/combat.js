@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { buildOrcMinifig, ORC_TYPES } from './orc-minifig.js';
+import { TechniqueTracker, TECHNIQUE_INFO } from './combat-techniques.js';
 import {
   CAMPS,
   SPECIAL_SPAWNS,
@@ -54,6 +55,19 @@ export const CAMP_WAVE_DEFS = {
     wave3('Morgul Uruk Captain', '魔古尔强兽人队长', ['morgul_uruk', 'morgul_uruk', 'morgul_uruk', 'bow_orc']),
   ],
 };
+
+const WAVE_SIZE = [8, 10, 10];
+const WAVE_REINFORCEMENTS = ['mordor_orc', 'morgul_uruk', 'bow_orc', 'snaga'];
+for (const waves of Object.values(CAMP_WAVE_DEFS)) {
+  for (let w = 0; w < waves.length; w++) {
+    const list = waves[w];
+    while (list.length < WAVE_SIZE[w]) {
+      const type = WAVE_REINFORCEMENTS[(list.length + w) % WAVE_REINFORCEMENTS.length];
+      if (w === 2) list.splice(list.length - 1, 0, type);
+      else list.push(type);
+    }
+  }
+}
 
 function distSqPointSegment(px, py, pz, ax, ay, az, bx, by, bz) {
   const abx = bx - ax, aby = by - ay, abz = bz - az;
@@ -196,6 +210,7 @@ export class CombatManager {
     this.deaths = 0;
 
     this.enemies = [];
+    this.defeatedSpawnIds = new Set();
     this.bricks = [];
     this.studs = [];
     this.projectiles = [];
@@ -215,6 +230,10 @@ export class CombatManager {
     this.blockPressedAt = -99;
     this.comboIndex = 0;
     this.comboWindow = 0;
+    this.techniques = new TechniqueTracker();
+    this.techniqueId = null;
+    this.techniqueTimer = 0;
+    this.queuedTechnique = null;
     this.rollTimer = 0;
     this.rollDirX = 0;
     this.rollDirZ = 1;
@@ -556,16 +575,37 @@ export class CombatManager {
   lightAttack(camYaw = this.lastCamYaw, opts = {}) {
     if (typeof camYaw === 'number' && Number.isFinite(camYaw)) this.lastCamYaw = camYaw;
     else camYaw = this.lastCamYaw;
-    if (this.heroKind === 'gandalf') {
-      return this.castHeroBolt({ casterId: 'player', yaw: camYaw, pitch: opts.pitch, originPos: this.playerPos, healerId: 'player' });
+    if (this.playerDownTimer > 0 || this.guardBreakStun > 0) return false;
+    if (this.rollTimer > 0.22) {
+      const queued = this.techniques.recordLight(this.heroKind, this.simClock);
+      if (queued === 'strider_lunge' || queued === 'glamdring_lunge') {
+        this.queuedTechnique = queued;
+        return true;
+      }
+      return false;
     }
-    if (this.playerDownTimer > 0 || this.rollTimer > 0.22 || this.guardBreakStun > 0) return false;
     if (this.currentSwing) {
+      if (this.currentSwing.kind === 'heavy' && this.currentSwing.t / this.currentSwing.dur <= 0.45) {
+        const queued = this.techniques.recordLight(this.heroKind, this.simClock);
+        if (queued === 'weathertop_torch') {
+          this.queuedTechnique = queued;
+          return true;
+        }
+        return false;
+      }
       if (this.currentSwing.t / this.currentSwing.dur > 0.45) {
         this.queuedLight = true;
         return true;
       }
       return false;
+    }
+    const previousBoltAt = this.techniques.boltAt;
+    const technique = this.techniques.recordLight(this.heroKind, this.simClock);
+    if (technique) return this._performTechnique(technique, camYaw);
+    if (this.heroKind === 'gandalf') {
+      const result = this.castHeroBolt({ casterId: 'player', yaw: camYaw, pitch: opts.pitch, originPos: this.playerPos, healerId: 'player' });
+      if (!result.cast) this.techniques.boltAt = previousBoltAt;
+      return result;
     }
     const step = this.comboWindow > 0 ? (this.comboIndex + 1) % 3 : 0;
     return this._startLightSwing(step, camYaw);
@@ -616,15 +656,35 @@ export class CombatManager {
   heavyAttack(camYaw = this.lastCamYaw, opts = {}) {
     if (typeof camYaw === 'number' && Number.isFinite(camYaw)) this.lastCamYaw = camYaw;
     else camYaw = this.lastCamYaw;
+    if (this.playerDownTimer > 0 || this.rollTimer > 0.1 || this.guardBreakStun > 0) return false;
+    if (this.currentSwing) {
+      if (this.currentSwing.kind === 'light' && this.currentSwing.step >= 1
+        && (this.playerStamina >= 25 || this._nearBreakableBanner(4.5))) {
+        const queued = this.techniques.recordHeavy(this.heroKind, this.simClock);
+        if (queued === 'kings_cleave') {
+          this.queuedTechnique = queued;
+          return true;
+        }
+      }
+      return false;
+    }
+    if (this.heroKind === 'gandalf' && (this._heavyCds?.get('player') || 0) > 0) {
+      return this.castHeroShockwave({ casterId: 'player', originPos: this.playerPos, cooldown: 1.65, damage: 92, radius: 12.5, healerId: 'player' });
+    }
+    const technique = this.techniques.recordHeavy(this.heroKind, this.simClock);
+    if (technique) return this._performTechnique(technique, camYaw);
     if (this.heroKind === 'gandalf') {
       return this.castHeroShockwave({ casterId: 'player', originPos: this.playerPos, cooldown: 1.65, damage: 92, radius: 12.5, healerId: 'player' });
     }
-    if (this.playerDownTimer > 0 || this.rollTimer > 0.1 || this.guardBreakStun > 0) return false;
-    if (this.currentSwing) return false;
+    return this._startHeavySwing(camYaw);
+  }
+
+  _startHeavySwing(camYaw, spec = {}) {
     const nearBanner = this._nearBreakableBanner(4.5) !== null;
-    if (!nearBanner && this.playerStamina < 25) return false;
+    const cost = spec.cost ?? 25;
+    if (!nearBanner && this.playerStamina < cost) return false;
     if (!nearBanner) {
-      this.playerStamina -= 25;
+      this.playerStamina -= cost;
       this.staminaDelay = 0.55;
     }
     this._ensureSwordDrawn();
@@ -632,31 +692,157 @@ export class CombatManager {
     this.currentSwing = {
       id: ++this.swingCounter,
       kind: 'heavy',
-      step: 0,
+      step: spec.step || 0,
+      technique: spec.technique || null,
       t: 0,
-      dur: 0.66,
-      activeStart: 0.34,
-      activeEnd: 0.52,
-      damage: 68,
-      reach: 3.4,
-      arc: 3.5,
-      lunge: 2.2,
-      knockback: 7.5,
+      dur: spec.dur || 0.66,
+      activeStart: spec.activeStart ?? 0.34,
+      activeEnd: spec.activeEnd ?? 0.52,
+      damage: spec.damage || 68,
+      reach: spec.reach || 3.4,
+      arc: spec.arc || 3.5,
+      lunge: spec.lunge ?? 2.2,
+      knockback: spec.knockback || 7.5,
       dirYaw,
       hitSet: new Set(),
       didSweepBanner: false,
       didSpawnArc: false,
     };
+    this.techniques.recordHeavyStarted(this.simClock);
     this.comboWindow = 0;
     this.queuedLight = false;
+    this.queuedTechnique = null;
     this.blocking = false;
     this.aragorn.blockActive = false;
     this.aragorn.yaw = dirYaw;
     if (this.aragorn.root) this.aragorn.root.rotation.y = dirYaw;
     this.aragorn.attackKind = 'heavy';
-    this.aragorn.comboStep = 0;
-    this.aragorn.attackDuration = 0.66;
-    this.aragorn.attackTimer = 0.66;
+    this.aragorn.comboStep = spec.step || 0;
+    this.aragorn.attackDuration = this.currentSwing.dur;
+    this.aragorn.attackTimer = this.currentSwing.dur;
+    if (spec.technique) this._setTechnique(spec.technique);
+    this._sfx('heavySwing');
+    return true;
+  }
+
+  _setTechnique(id) {
+    const info = TECHNIQUE_INFO[id];
+    if (!info) return;
+    this.techniqueId = id;
+    this.techniqueTimer = 1.65;
+    this.hooks.onToast?.(`${info.nameEn} · ${info.nameZh}  [${info.input}]`);
+  }
+
+  _performTechnique(id, camYaw) {
+    if (id === 'anor_surge') {
+      const result = this.castHeroShockwave({ casterId: 'player', originPos: this.playerPos, cooldown: 2.4, damage: 116, radius: 14, healerId: 'player' });
+      if (result.cast) this._setTechnique(id);
+      return result;
+    }
+    if (id === 'blinding_radiance') return this.castBlindingRadiance();
+    if (id === 'weathertop_torch') return this.castWeathertopTorch(camYaw);
+    if (id === 'glamdring_lunge') return this.castGlamdringLunge(camYaw);
+    const specs = {
+      kings_cleave: { damage: 96, dur: 0.72, activeStart: 0.30, activeEnd: 0.54, reach: 4.1, arc: 4.2, lunge: 2.8, knockback: 10.5 },
+      ranger_counter: { damage: 82, dur: 0.46, activeStart: 0.10, activeEnd: 0.28, reach: 3.8, arc: 1.7, lunge: 3.2, knockback: 9, cost: 0 },
+      strider_lunge: { damage: 58, dur: 0.42, activeStart: 0.08, activeEnd: 0.24, reach: 3.8, arc: 1.8, lunge: 5.0, knockback: 6, cost: 0 },
+    };
+    const spec = specs[id];
+    if (!spec) return false;
+    this.rollTimer = 0;
+    this.aragorn.rollTimer = 0;
+    return this._startHeavySwing(camYaw, { ...spec, technique: id });
+  }
+
+  _showTorchProp() {
+    if (this.noVisuals) return;
+    if (!this._torchProp) {
+      const group = new THREE.Group();
+      const wood = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.032, 0.68, 7), new THREE.MeshStandardMaterial({ color: 0x604027, roughness: 0.95 }));
+      wood.position.y = 0.15;
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.105, 0.34, 8), new THREE.MeshBasicMaterial({ color: 0xffa33c }));
+      flame.position.y = 0.58;
+      group.add(wood, flame);
+      group.rotation.z = -0.24;
+      group.position.set(0, 0.03, 0.08);
+      this._torchProp = group;
+    }
+    this.aragorn.armL?.hand?.add(this._torchProp);
+    this._torchProp.visible = true;
+    this._torchTimer = 0.65;
+    this.aragorn.attackKind = 'torch';
+    this.aragorn.attackDuration = 0.55;
+    this.aragorn.attackTimer = 0.55;
+  }
+
+  _hideTorchProp() {
+    if (this._torchProp) this._torchProp.visible = false;
+    this._torchTimer = 0;
+  }
+
+  _updateTorchProp(dt) {
+    if (this._torchTimer > 0) {
+      this._torchTimer = Math.max(0, this._torchTimer - dt);
+      if (this._torchTimer <= 0) this._hideTorchProp();
+    }
+  }
+
+  castWeathertopTorch(camYaw) {
+    if (this.playerDownTimer > 0) return false;
+    const fx = -Math.sin(camYaw), fz = -Math.cos(camYaw), cone = Math.cos(Math.PI / 5);
+    let hits = 0;
+    for (const e of [...this.enemies]) {
+      if (e._dead || e.hp <= 0) continue;
+      const dx = e.pos.x - this.playerPos.x, dz = e.pos.z - this.playerPos.z, d = Math.hypot(dx, dz);
+      if (d > 5.2 || Math.abs(e.pos.y - this.playerPos.y) > 2.6) continue;
+      const dot = d > 1e-4 ? (dx * fx + dz * fz) / d : 1;
+      if (dot < cone) continue;
+      this.damageEnemy(e, 34, { finisher: true, dirX: dx / (d || 1), dirZ: dz / (d || 1), knockback: 4, healerId: 'player' });
+      hits++;
+    }
+    this._burst(this.playerPos.x + fx * 1.4, this.playerPos.y + 1.0, this.playerPos.z + fz * 1.4, 30, [0xffd07a, 0xff9d3c, 0xffefbd], 5.2, 4.4, 1.0);
+    this._showTorchProp();
+    this._setTechnique('weathertop_torch');
+    this._sfx('heavySwing');
+    return hits >= 0;
+  }
+
+  castBlindingRadiance() {
+    this._ensureMagicPools();
+    if ((this._heavyCds.get('blinding_radiance') || 0) > 0) return false;
+    this._heavyCds.set('blinding_radiance', 3.0);
+    for (const e of this.enemies) {
+      if (e._dead || e.hp <= 0) continue;
+      const d = Math.hypot(e.pos.x - this.playerPos.x, e.pos.z - this.playerPos.z);
+      if (d > 9 || Math.abs(e.pos.y - this.playerPos.y) > 6) continue;
+      e.state = 'stagger';
+      e.stateT = 0;
+      e.staggerDur = 2.2;
+      e.freezeTimer = 0.18;
+      e.slowTimer = Math.max(e.slowTimer || 0, 2.2);
+    }
+    this._spawnMagicWaveVisual(this.playerPos.x, this.playerPos.y, this.playerPos.z, 9, 0.55, 0xd8f2ff);
+    this._burst(this.playerPos.x, this.playerPos.y + 1.1, this.playerPos.z, 46, [0xffffff, 0xd8f2ff, 0xffe8a8], 7.5, 7.5, 1.1);
+    this._setTechnique('blinding_radiance');
+    this._sfx('magicWave');
+    return true;
+  }
+
+  castGlamdringLunge(camYaw) {
+    if (this.playerDownTimer > 0) return false;
+    const fx = -Math.sin(camYaw), fz = -Math.cos(camYaw), yaw = Math.atan2(fx, fz);
+    this._movePlayerXZ(fx * 2.4, fz * 2.4);
+    this.allyMeleeStrike({ casterId: 'player', originPos: this.playerPos, yaw, damage: 64, heavy: true, finisher: true, reach: 4.2, healerId: 'player' });
+    this.rollTimer = 0;
+    this.aragorn.rollTimer = 0;
+    this.aragorn.yaw = yaw;
+    if (typeof this.aragorn.glamdringLunge === 'function') this.aragorn.glamdringLunge();
+    else {
+      this.aragorn.attackKind = 'glamdring';
+      this.aragorn.attackDuration = 0.58;
+      this.aragorn.attackTimer = 0.58;
+    }
+    this._setTechnique('glamdring_lunge');
     this._sfx('heavySwing');
     return true;
   }
@@ -677,11 +863,13 @@ export class CombatManager {
     this.blocking = false;
     this.currentSwing = null;
     this.queuedLight = false;
+    this.queuedTechnique = null;
     this.aragorn.attackTimer = 0;
     this.aragorn.blockActive = false;
     this.aragorn.rollTimer = this.rollDuration;
     this.aragorn.rollDuration = this.rollDuration;
     this._burst(this.playerPos.x, this.playerPos.y + 0.18, this.playerPos.z, 14, [0xa89e8c, 0xc4bba8, 0x8b8478], 2.4, 2.2, 1.3);
+    this.techniques.recordDodge(this.simClock);
     return true;
   }
 
@@ -745,12 +933,30 @@ export class CombatManager {
     return null;
   }
 
+  resetTechniqueChain() {
+    this.techniques.reset();
+    this.currentSwing = null;
+    this.queuedLight = false;
+    this.queuedTechnique = null;
+    this.comboWindow = 0;
+    this.comboIndex = 0;
+    this.techniqueId = null;
+    this.techniqueTimer = 0;
+    this._hideTorchProp?.();
+    this.aragorn.resetGlamdring?.();
+  }
+
   notifyTeleport(pos = null) {
+    this.resetTechniqueChain();
     if (pos && typeof pos.x === 'number' && pos !== this.playerPos) {
       this.playerPos.copy(pos);
     }
     this.currentSwing = null;
     this.queuedLight = false;
+    this.queuedTechnique = null;
+    this.techniques.reset();
+    this.techniqueId = null;
+    this.techniqueTimer = 0;
     this.comboWindow = 0;
     this.rollTimer = 0;
     this.aragorn.rollTimer = 0;
@@ -791,6 +997,7 @@ export class CombatManager {
 
     if (frontal && kind !== 'lava' && this.parryTimer > 0) {
       this.parries++;
+      this.techniques.recordParry(this.simClock);
       this.parryTimer = 0;
       this.aragorn.parryFlash = 0.25;
       this.playerStamina = Math.min(this.maxStamina, this.playerStamina + 15);
@@ -858,6 +1065,12 @@ export class CombatManager {
     this.playerDownTimer = 1.5;
     this.currentSwing = null;
     this.queuedLight = false;
+    this.queuedTechnique = null;
+    this.techniques.reset();
+    this.techniqueId = null;
+    this.techniqueTimer = 0;
+    this._hideTorchProp?.();
+    this.aragorn.resetGlamdring?.();
     this.blocking = false;
     this.lockTarget = null;
     this.rollTimer = 0;
@@ -1068,6 +1281,7 @@ export class CombatManager {
     if (e._dead) return;
     e.hp = 0;
     e._dead = true;
+    if (e.spawnId) this.defeatedSpawnIds.add(e.spawnId);
     const idx = this.enemies.indexOf(e);
     if (idx >= 0) this.enemies.splice(idx, 1);
     if (this.lockTarget === e) this.lockTarget = null;
@@ -1355,12 +1569,12 @@ export class CombatManager {
   _movePlayerXZ(dx, dz) {
     const p = this.playerPos;
     const nx = p.x + dx, nz = p.z + dz;
-    this._tmpV.set(nx, p.y, nz);
-    if (this.physics?.resolveHorizontal) {
+    this._tmpV.set(p.x, p.y, p.z);
+    if (this.physics?.moveHorizontal) {
+      this.physics.moveHorizontal(this._tmpV, dx, dz, 0.36, 1.82, 0.08);
+    } else if (this.physics?.resolveHorizontal) {
+      this._tmpV.set(nx, p.y, nz);
       this.physics.resolveHorizontal(this._tmpV, 0.36, 1.82);
-      if (Math.hypot(this._tmpV.x - nx, this._tmpV.z - nz) > 4) {
-        this._tmpV.x = nx; this._tmpV.z = nz;
-      }
     }
     mordorPlayableClamp(this._tmpV);
     if (Math.hypot(this._tmpV.x - nx, this._tmpV.z - nz) > 6) return;
@@ -1376,6 +1590,14 @@ export class CombatManager {
         this._tmpV.x = e.pos.x + ux * minR;
         this._tmpV.z = e.pos.z + uz * minR;
       }
+    }
+    const separationX = this._tmpV.x - p.x, separationZ = this._tmpV.z - p.z;
+    if (Math.hypot(separationX, separationZ) > 1e-7 && this.physics?.moveHorizontal) {
+      this._tmpV.set(p.x, p.y, p.z);
+      this.physics.moveHorizontal(this._tmpV, separationX, separationZ, 0.36, 1.82, 0.08);
+      mordorPlayableClamp(this._tmpV);
+    } else if (this.physics?.resolveHorizontal) {
+      this.physics.resolveHorizontal(this._tmpV, 0.36, 1.82, 0.08);
     }
     p.x = this._tmpV.x;
     p.z = this._tmpV.z;
@@ -1394,12 +1616,12 @@ export class CombatManager {
         const [x0, x1, z0, z1] = e.indoorBox;
         tx = clamp(tx, x0, x1); tz = clamp(tz, z0, z1);
       }
-      this._tmpV.set(tx, ey, tz);
-      if (this.physics?.resolveHorizontal) {
+      this._tmpV.set(ex, ey, ez);
+      if (this.physics?.moveHorizontal) {
+        this.physics.moveHorizontal(this._tmpV, tx - ex, tz - ez, 0.38 * e.spec.scale, 1.7 * e.spec.scale, 0.1);
+      } else if (this.physics?.resolveHorizontal) {
+        this._tmpV.set(tx, ey, tz);
         this.physics.resolveHorizontal(this._tmpV, 0.38 * e.spec.scale, 1.7 * e.spec.scale);
-        if (Math.hypot(this._tmpV.x - tx, this._tmpV.z - tz) > 8) {
-          this._tmpV.x = tx; this._tmpV.z = tz;
-        }
       }
       const rx = this._tmpV.x, rz = this._tmpV.z;
       if (e.indoorBox) {
@@ -1570,32 +1792,8 @@ export class CombatManager {
   }
 
   revisitCamp(campId) {
-    const id = typeof campId === 'object' && campId ? campId.id : campId;
-    const c = this.camps.find((x) => x.id === id);
-    if (!c) return false;
-    for (const e of [...this.enemies]) {
-      if (e.campId === c.id) this._despawnEnemy(e);
-    }
-    c.state = 'contested';
-    c.wave = 0;
-    c.started = false;
-    c.waveTimer = 0;
-    c._wavePending = false;
-    c.standardHits = 0;
-    c._unfurlT = 1;
-    c._libT = 99;
-    c.topplePivot.rotation.set(0, 0, 0);
-    c.redBannerMesh.visible = true;
-    c.whiteBannerMesh.visible = false;
-    c.redBannerMesh.scale.set(1, 1, 1);
-    c.whiteBannerMesh.scale.set(1, 1, 1);
-    c.redBannerMesh.rotation.set(0, 0, 0);
-    c.fireGroup.visible = false;
-    c.bannerRing.visible = false;
-    if (this.lastLiberatedCamp === c) {
-      this.lastLiberatedCamp = [...this.camps].reverse().find((o) => o.state === 'liberated') || null;
-    }
-    return true;
+    void campId;
+    return false;
   }
 
   _updateCamps(dt, opts, paused) {
@@ -1667,6 +1865,7 @@ export class CombatManager {
   _updateSentinels(paused) {
     if (paused || this.playerDownTimer > 0) return;
     for (const sp of SPECIAL_SPAWNS) {
+      if (this.defeatedSpawnIds.has(sp.id)) continue;
       const distP = Math.hypot(this.playerPos.x - sp.x, this.playerPos.z - sp.z);
       const alive = this.enemies.some((e) => e.spawnId === sp.id);
       if (alive || distP >= 95) continue;
@@ -1764,9 +1963,12 @@ export class CombatManager {
 
     if (sw.t >= sw.dur) {
       this.currentSwing = null;
+      const technique = this.queuedTechnique;
       const q = this.queuedLight;
+      this.queuedTechnique = null;
       this.queuedLight = false;
-      if (q) this.lightAttack(this.lastCamYaw);
+      if (technique) this._performTechnique(technique, this.lastCamYaw);
+      else if (q) this.lightAttack(this.lastCamYaw);
     }
   }
 
@@ -2881,10 +3083,14 @@ export class CombatManager {
         totalWaves: nearC.totalWaves,
         alive: this.enemies.filter((e) => e.campId === nearC.id).length,
         liberated: nearC.state === 'liberated',
-        canRevisit: nearC.state === 'liberated',
+        canRevisit: false,
       };
     }
+    const technique = this.techniqueTimer > 0 && TECHNIQUE_INFO[this.techniqueId]
+      ? { id: this.techniqueId, ...TECHNIQUE_INFO[this.techniqueId] }
+      : null;
     return {
+      technique,
       hp: this.playerHp,
       maxHp: this.playerMaxHp,
       killHealRatio: this.killHealRatio,
@@ -3111,13 +3317,22 @@ export class CombatManager {
     this._tickMagicCooldowns(dt);
     this._updateMagicBolts(paused ? 0 : dt);
     this._updateMagicFx(dt);
+    this._updateTorchProp(dt);
 
     // Decrement player combat timers after AI/impact checks so fresh parry & i-frame windows apply on their input frame
     if (this.parryTimer > 0) this.parryTimer = Math.max(0, this.parryTimer - dt);
     if (this.rollTimer > 0) this.rollTimer = Math.max(0, this.rollTimer - dt);
+    if (this.queuedTechnique === 'strider_lunge' || this.queuedTechnique === 'glamdring_lunge') {
+      if (this.rollTimer <= 0.22) {
+        const queued = this.queuedTechnique;
+        this.queuedTechnique = null;
+        this._performTechnique(queued, this.lastCamYaw);
+      }
+    }
     if (this.hurtInvuln > 0) this.hurtInvuln = Math.max(0, this.hurtInvuln - dt);
     if (this.lavaCooldown > 0) this.lavaCooldown = Math.max(0, this.lavaCooldown - dt);
     if (this.comboWindow > 0) this.comboWindow = Math.max(0, this.comboWindow - dt);
+    if (this.techniqueTimer > 0) this.techniqueTimer = Math.max(0, this.techniqueTimer - dt);
     if (this.hurtTiltTimer > 0) this.hurtTiltTimer = Math.max(0, this.hurtTiltTimer - dt);
 
     this.aragorn.rollTimer = this.rollTimer;

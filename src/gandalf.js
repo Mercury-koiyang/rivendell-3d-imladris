@@ -122,6 +122,8 @@ export class Gandalf {
     const blade = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.78, 0.024), bladeMat);
     blade.position.y = -0.42; sword.add(blade);
     this.sword = sword;
+    this.glamdringHome = { position: sword.position.clone(), rotation: sword.rotation.clone() };
+    this.glamdringTimer = 0;
 
     // Wizard light ward bubble (block / parry) — additive soft blue sphere + floor rune ring on layer 2
     this.wardMat = new THREE.MeshBasicMaterial({
@@ -166,7 +168,16 @@ export class Gandalf {
     this._haloSmooth = 0.5;
   }
 
-  sheathe() { this.swordDrawn = true; }
+  resetGlamdring() {
+    this.hips.add(this.sword);
+    this.sword.position.copy(this.glamdringHome.position);
+    this.sword.rotation.copy(this.glamdringHome.rotation);
+    this.glamdringTimer = 0;
+    this.attackTimer = 0;
+    this.attackKind = 'bolt';
+  }
+
+  sheathe() { this.resetGlamdring(); this.swordDrawn = true; }
   unsheathe() { this.swordDrawn = true; }
 
   toggleSword() {
@@ -179,6 +190,16 @@ export class Gandalf {
     this.bladeGlow = THREE.MathUtils.clamp(v || 0, 0, 1);
   }
 
+  glamdringLunge(duration = 0.58) {
+    this.glamdringTimer = duration;
+    this.armL.hand.add(this.sword);
+    this.sword.position.set(0, 0, 0);
+    this.sword.rotation.set(0, 0, 0);
+    this.attackKind = 'glamdring';
+    this.attackDuration = duration;
+    this.attackTimer = duration;
+  }
+
   update(dt, moveSpeed, sprinting, onGround) {
     this.swordDrawn = true;
     if (this.combatPaused) return;
@@ -189,6 +210,14 @@ export class Gandalf {
     this.time += dt;
     const dampDt = Math.min(dt, 0.1);
     if (this.attackTimer > 0) this.attackTimer = Math.max(0, this.attackTimer - dampDt);
+    if (this.glamdringTimer > 0) {
+      this.glamdringTimer = Math.max(0, this.glamdringTimer - dampDt);
+      if (this.glamdringTimer <= 0) {
+        this.hips.add(this.sword);
+        this.sword.position.copy(this.glamdringHome.position);
+        this.sword.rotation.copy(this.glamdringHome.rotation);
+      }
+    }
 
     const amp = Math.min(1, (moveSpeed || 0) / 4.6);
     if (onGround !== false && moveSpeed > 0.15) this.phase += dt * (5.6 + moveSpeed * 1.3);
@@ -215,7 +244,14 @@ export class Gandalf {
     if (this.attackTimer > 0 && !this.blockActive) {
       const dur = Math.max(0.05, this.attackDuration || 0.3);
       const t = THREE.MathUtils.clamp(1 - this.attackTimer / dur, 0, 1);
-      if (this.attackKind === 'shockwave') {
+      if (this.attackKind === 'glamdring') {
+        const k = Math.sin(t * Math.PI);
+        armLX = -0.55 - 1.75 * k;
+        armLZ = -0.28 * k;
+        elLX = -0.2 - 0.55 * k;
+        torsoRotY = 0.35 * k;
+        hipsRotY = 0.18 * k;
+      } else if (this.attackKind === 'shockwave') {
         if (t < 0.42) {
           const k = (t / 0.42) ** 0.85;
           armRX = -0.7 - 2.1 * k; armLX = -0.5 - 1.95 * k;

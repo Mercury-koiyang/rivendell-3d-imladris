@@ -138,7 +138,12 @@ export class Aragorn {
     if (this.attackTimer > 0 && !this.blockActive) {
       const dur = Math.max(0.05, this.attackDuration || 0.48);
       const t = THREE.MathUtils.clamp(1 - this.attackTimer / dur, 0, 1);
-      if (this.attackKind === 'heavy') {
+      if (this.attackKind === 'torch') {
+        const k = Math.sin(t * Math.PI);
+        armLX = -1.05 - 0.25 * k;
+        armLZ = 0.45;
+        elLX = -0.25;
+      } else if (this.attackKind === 'heavy') {
         if (t < 0.5) {
           const k = (t / 0.5) ** 0.8;
           armRX = -0.8 - 1.95 * k;

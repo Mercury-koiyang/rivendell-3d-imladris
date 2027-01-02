@@ -32,6 +32,8 @@ import { PartyManager } from './party.js';
 import { RivendellAudio } from './audio.js';
 import { NPCManager } from './npcs.js';
 import { RuneReveal, tengwarHeaderSVG } from './runes.js';
+import { NormalDetailController, computeExportProfile } from './render-optimization.js';
+import { chooseCameraBoom } from './camera-collision.js';
 
 const ALL_ZONES = [...ZONES, ...MORDOR_ZONES, ...MINAS_TIRITH_ZONES];
 const ALL_BIRD_PRESETS = [...BIRD_PRESETS, GONDOR_BIRD_PRESET];
@@ -41,14 +43,16 @@ const app = document.getElementById('app');
 const loaderEl = document.getElementById('loader');
 
 const renderer = new THREE.WebGLRenderer({
-  antialias: true,
+  antialias: false,
   powerPreference: 'high-performance',
-  preserveDrawingBuffer: true,
+  preserveDrawingBuffer: false,
 });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.needsUpdate = true;
 renderer.toneMapping = THREE.NoToneMapping;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 app.appendChild(renderer.domElement);
@@ -69,12 +73,13 @@ sun.position.set(-85, 108, 72);
 sun.target.position.set(0, 8, -12);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left = -88;
-sun.shadow.camera.right = 88;
-sun.shadow.camera.top = 90;
-sun.shadow.camera.bottom = -90;
+sun.shadow.camera.left = -76;
+sun.shadow.camera.right = 76;
+sun.shadow.camera.top = 78;
+sun.shadow.camera.bottom = -78;
 sun.shadow.camera.near = 10;
 sun.shadow.camera.far = 320;
+sun.shadow.camera.updateProjectionMatrix();
 sun.shadow.bias = -0.00035;
 sun.shadow.normalBias = 0.05;
 scene.add(sun, sun.target);
@@ -204,9 +209,9 @@ window.__partyRef = party;
 window.__party = party;
 
 const HINT_L1_ARAGORN = '<kbd>G</kbd>Combo <kbd>R</kbd>Heavy <kbd>RMB</kbd>Guard/Parry';
-const HINT_L2_ARAGORN = '<kbd>X</kbd>Dodge <kbd>Tab</kbd>Lock <kbd>F</kbd>Sword';
+const HINT_L2_ARAGORN = '<kbd>G×2→R</kbd>Cleave <kbd>R→G</kbd>Torch <kbd>X→G</kbd>Lunge';
 const HINT_L1_GANDALF = '<kbd>G</kbd>Bolt <kbd>R</kbd>Anor Wave <kbd>RMB</kbd>Ward/Parry';
-const HINT_L2_GANDALF = '<kbd>X</kbd>Dodge <kbd>Tab</kbd>Lock <kbd>F</kbd>Radiance';
+const HINT_L2_GANDALF = '<kbd>G→R</kbd>Surge <kbd>X→G</kbd>Glamdring <kbd>F</kbd>Radiance';
 
 function syncPartyUI() {
   const isG = party.activeKind === 'gandalf';
@@ -348,6 +353,11 @@ function updateBirdCamera(dt, instant) {
   birdTarget.z += (-Math.sin(birdYaw) * ix - Math.cos(birdYaw) * iz) * speed;
   clampBirdTargetBounds();
   const pose = birdCameraPose();
+  let birdLift = 0;
+  while (birdLift < 480 && physics.cameraPointBlocked(pose.position.x, pose.position.y, pose.position.z, 1.0)) {
+    pose.position.y += 24;
+    birdLift += 24;
+  }
   camera.position.copy(pose.position);
   camera.lookAt(pose.target);
 }
@@ -355,6 +365,7 @@ function updateBirdCamera(dt, instant) {
 function toggleBird(force) {
   const enabled = typeof force === 'boolean' ? force : !birdMode;
   if (enabled === birdMode) return;
+  if (combat) combat.resetTechniqueChain();
   keys.clear();
   dragging = false;
   panDragging = false;
@@ -391,24 +402,30 @@ function toggleBird(force) {
     runeReveal.clear();
     updateBirdHintTitle();
   }
+  updateDistanceCulling();
 }
 
 function updateBirdHintTitle() {
   const tEl = document.getElementById('bird-title'), sEl = document.getElementById('bird-subtitle');
   if (!tEl || !sEl) return;
   if (inMinasTirithRect(birdTarget.x, birdTarget.z)) {
+    applyBrandRealm('gondor');
     tEl.textContent = 'Minas Tirith · The White City';
     sEl.textContent = '米那斯提利斯七层白城 · 明多陆安与安都因 · GONDOR';
   } else if (Math.abs(birdTarget.x - 768) < 25 && Math.abs(birdTarget.z - 428) < 25) {
+    applyBrandRealm('wilderland');
     tEl.textContent = 'Two Realms · Imladris to Mordor';
     sEl.textContent = '两境同框 · 自幽谷至魔多 · TWO REALMS PANORAMA';
   } else if (birdTarget.x > 750 && birdTarget.z > 650) {
+    applyBrandRealm(mordorAtmosphere(birdTarget.x, birdTarget.z).morgul > 0.35 ? 'morgul' : 'mordor');
     tEl.textContent = 'Mordor · Land of Shadow';
     sEl.textContent = '魔多 · 黑土地与魔眼之地 · CINEMATIC MORDOR';
   } else if (birdTarget.x + birdTarget.z > 320) {
+    applyBrandRealm('wilderland');
     tEl.textContent = 'The Road to Mordor';
     sEl.textContent = '东南远征走廊 · THE SOUTHEAST CORRIDOR';
   } else {
+    applyBrandRealm('rivendell');
     tEl.textContent = 'The Valley of Imladris';
     sEl.textContent = '瑞文戴尔 · 电影式鸟瞰 · CINEMATIC OVERLOOK';
   }
@@ -425,6 +442,12 @@ function localWaterLevel(x, z) {
   if (w !== null) return w;
   const mw = mordorWaterAt(x, z);
   return mw !== null ? mw : null;
+}
+
+const cameraGoal = new THREE.Vector3();
+function cameraWaterBlock(x, y, z) {
+  const water = localWaterLevel(x, z);
+  return water !== null && y < water + 0.7;
 }
 
 function updateCamera(dt, instant = false) {
@@ -456,41 +479,11 @@ function updateCamera(dt, instant = false) {
   targetDist = Math.max(1.4, Math.min(inInterior ? 18 : 26, targetDist));
   camDist += (targetDist - camDist) * (instant ? 1 : Math.min(1, dt * 10));
 
-  const cp = Math.cos(camPitch), sp = Math.sin(camPitch);
-  const dirX = Math.sin(camYaw) * cp, dirY = sp, dirZ = Math.cos(camYaw) * cp;
-
-  let freeFrac = 1.0;
-  const steps = 32;
-  const isPointBlocked = (x, y, z) => (physics.cameraPointBlocked ? physics.cameraPointBlocked(x, y, z, 0.32) : physics.pointBlocked(x, y, z, 0.32));
-  for (let i = 1; i <= steps; i++) {
-    const f = i / steps;
-    const px = smoothTarget.x + dirX * camDist * f;
-    const py = smoothTarget.y + dirY * camDist * f;
-    const pz = smoothTarget.z + dirZ * camDist * f;
-    const camWater = localWaterLevel(px, pz);
-    if (isPointBlocked(px, py, pz) || (camWater !== null && py < camWater + 0.7)) {
-      freeFrac = Math.max(0, (i - 1) / steps);
-      break;
-    }
-  }
-
-  const d = freeFrac < 1 ? camDist * freeFrac : Math.max(0.7, camDist);
-  camera.position.set(smoothTarget.x + dirX * d, smoothTarget.y + dirY * d, smoothTarget.z + dirZ * d);
-  if (d < 5.0 && d > 0.5) {
-    const sh = (5.0 - d) * 0.12;
-    const sx = camera.position.x + Math.cos(camYaw) * sh, sz = camera.position.z - Math.sin(camYaw) * sh;
-    if (!isPointBlocked(sx, camera.position.y, sz)) { camera.position.x = sx; camera.position.z = sz; }
-  }
-  const groundLift = Math.max(0, physics.heightAt(camera.position.x, camera.position.z) + 0.45 - camera.position.y);
-  camera.position.y += groundLift;
-  if (isPointBlocked(camera.position.x, camera.position.y, camera.position.z)) {
-    const ox = camera.position.x, oy = camera.position.y, oz = camera.position.z;
-    for (let f = 0.85; f >= 0; f -= 0.15) {
-      const tx = smoothTarget.x + (ox - smoothTarget.x) * f, ty = smoothTarget.y + (oy - smoothTarget.y) * f, tz = smoothTarget.z + (oz - smoothTarget.z) * f;
-      if (!isPointBlocked(tx, ty, tz)) { camera.position.set(tx, ty, tz); break; }
-    }
-  }
-  camera.lookAt(smoothTarget.x, smoothTarget.y + 0.05 + groundLift, smoothTarget.z);
+  const boom = chooseCameraBoom(physics, smoothTarget, camYaw, camPitch, camDist, 0.32, cameraWaterBlock, cameraGoal, goalTarget);
+  smoothTarget.copy(boom.pivot);
+  camera.position.copy(boom.position);
+  aragorn.root.visible = !birdMode && boom.distance >= 0.85;
+  camera.lookAt(boom.pivot.x, boom.pivot.y + 0.05, boom.pivot.z);
 }
 
 function snapCamera() {
@@ -554,8 +547,8 @@ function stepPlayer(dt) {
   }
 
   const preHX = pos.x + mx, preHZ = pos.z + mz;
-  const candidate = new THREE.Vector3(preHX, pos.y, preHZ);
-  physics.resolveHorizontal(candidate, 0.36, 1.82);
+  const candidate = new THREE.Vector3(pos.x, pos.y, pos.z);
+  physics.moveHorizontal(candidate, mx, mz, 0.36, 1.82, 0.08);
   const pushX = candidate.x - preHX, pushZ = candidate.z - preHZ;
   const pLen2 = pushX * pushX + pushZ * pushZ;
   if (pLen2 > 1e-8) {
@@ -571,6 +564,8 @@ function stepPlayer(dt) {
   const refY = pos.y;
   vy -= 22.5 * dt;
   candidate.y = pos.y + vy * dt;
+  const verticalContact = physics.resolveVertical(candidate, pos.y, vy, 0.36, 1.82);
+  if (verticalContact.hitCeiling) vy = verticalContact.velocityY;
   const ground = physics.supportAt(candidate.x, candidate.z, refY, onGround ? 0.68 : 0.2);
 
   if (candidate.y <= ground + 0.02 && vy <= 0) {
@@ -581,12 +576,14 @@ function stepPlayer(dt) {
     onGround = false;
   }
 
-  if (physics.rockCapsuleFree && physics.rockCapsuleFree(pos.x, pos.y, pos.z, 0.36, 1.82) && !physics.rockCapsuleFree(candidate.x, candidate.y, candidate.z, 0.36, 1.82)) {
+  if (verticalContact.hitFloor) { vy = 0; onGround = true; }
+
+  if (physics.rockCapsuleFree && physics.rockCapsuleFree(pos.x, pos.y, pos.z, 0.36, 1.82, 0.08) && !physics.rockCapsuleFree(candidate.x, candidate.y, candidate.z, 0.36, 1.82, 0.08)) {
     let lo = 0, hi = 1;
     for (let i = 0; i < 10; i++) {
       const mid = (lo + hi) * 0.5;
       const mx2 = pos.x + (candidate.x - pos.x) * mid, my2 = pos.y + (candidate.y - pos.y) * mid, mz2 = pos.z + (candidate.z - pos.z) * mid;
-      if (physics.rockCapsuleFree(mx2, my2, mz2, 0.36, 1.82)) lo = mid; else hi = mid;
+      if (physics.rockCapsuleFree(mx2, my2, mz2, 0.36, 1.82, 0.08)) lo = mid; else hi = mid;
     }
     candidate.set(pos.x + (candidate.x - pos.x) * lo, pos.y + (candidate.y - pos.y) * lo, pos.z + (candidate.z - pos.z) * lo);
     vy = Math.min(0, vy);
@@ -804,6 +801,7 @@ function teleportToZone(zone, reveal = true) {
   onGround = true;
   keys.clear();
   snapCamera();
+  updateDistanceCulling();
   updateAtmosphere(0);
   visited.add(zone.id);
   updateZone(false);
@@ -900,6 +898,7 @@ function chimeBell() {
 function triggerPoiAction(poi) {
   if (typeof poi.action === 'function') {
     const res = poi.action();
+    shadowDirty = true;
     if (poi.triggerTerror || poi.id === 'palantir') audio.triggerTerrorDrop?.();
     if (res && typeof res === 'object' && res.lore) {
       runeReveal.show({
@@ -982,6 +981,7 @@ const btnMusicMenu = document.getElementById('btn-music-menu');
 const musicPanel = document.getElementById('music-panel');
 
 function openModal(dlg, triggerBtn) {
+  if (combat) combat.resetTechniqueChain();
   if (document.pointerLockElement) document.exitPointerLock();
   keys.clear();
   musicPanel.classList.add('hidden');
@@ -1570,18 +1570,23 @@ function setQuality(name) {
   renderer.setPixelRatio(ratio);
   renderer.setSize(window.innerWidth, window.innerHeight);
   sketch.ss = name === 'ultra' ? Math.sqrt(10) / ratio : name === 'high' ? 1.4 : 1.1;
+  sketch.normalScale = name === 'ultra' ? 0.78 : name === 'high' ? 0.58 : 0.45;
   sketch.maxPixels = name === 'ultra' ? 34000000 : name === 'high' ? 10000000 : 6000000;
-  if (name !== 'balanced' && sun.shadow.mapSize.x !== 2048) {
-    sun.shadow.mapSize.set(2048, 2048);
+  const shadowSize = name === 'ultra' ? 4096 : name === 'high' ? 2048 : 1536;
+  if (sun.shadow.mapSize.x !== shadowSize) {
+    sun.shadow.mapSize.set(shadowSize, shadowSize);
     sun.shadow.map?.dispose();
     sun.shadow.map = null;
   }
+  renderer.shadowMap.needsUpdate = true;
+  shadowDirty = true;
   sketch.setSize(window.innerWidth * ratio, window.innerHeight * ratio);
   const btn = document.getElementById('btn-quality');
   btn.innerHTML = `${qualityLabels[name]} <kbd>Q</kbd>`;
   btn.setAttribute('aria-pressed', String(name === 'ultra'));
   btn.title = name === 'ultra' ? 'Ultra · 10× pixel sampling + 4× MSAA. P saves a 10× pixel PNG.' : 'High detail · Q cycles High / Ultra 10× / Balanced';
   adapted = false; lowFpsTime = 0;
+  updateDistanceCulling();
   return quality;
 }
 document.getElementById('btn-quality').addEventListener('click', () => {
@@ -1589,28 +1594,32 @@ document.getElementById('btn-quality').addEventListener('click', () => {
 });
 
 function savePhoto() {
+  const width = window.innerWidth, height = window.innerHeight;
   const oldRatio = renderer.getPixelRatio(), oldSS = sketch.ss, oldMax = sketch.maxPixels;
+  const profile = computeExportProfile(width, height, oldRatio, renderer.capabilities.maxTextureSize);
   let url;
   try {
-    const exportRatio = Math.sqrt(10);
-    renderer.setPixelRatio(exportRatio);
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    sketch.ss = 1;
-    sketch.maxPixels = 40000000;
-    sketch.setSize(window.innerWidth * exportRatio, window.innerHeight * exportRatio);
+    renderer.setPixelRatio(profile.scale);
+    renderer.setSize(width, height);
+    sketch.ss = profile.ss;
+    sketch.maxPixels = Number.POSITIVE_INFINITY;
+    sketch.setSize(profile.inputWidth, profile.inputHeight);
     url = sketch.captureDataURL();
   } finally {
     renderer.setPixelRatio(oldRatio);
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setSize(width, height);
     sketch.ss = oldSS; sketch.maxPixels = oldMax;
-    sketch.setSize(window.innerWidth * oldRatio, window.innerHeight * oldRatio);
+    sketch.setSize(width * oldRatio, height * oldRatio);
   }
+  const areaRatio = profile.scale * profile.scale;
+  const pixelLabel = areaRatio.toFixed(areaRatio >= 9.995 ? 0 : 2);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `rivendell-coloured-pencil-10x-${Date.now()}.png`;
+  a.download = `rivendell-coloured-pencil-${pixelLabel}x-${Date.now()}.png`;
   document.body.appendChild(a);
   a.click();
   a.remove();
+  if (areaRatio < 9.995) showToast(`PNG exported at ${pixelLabel}× pixels · GPU-safe limit`);
 }
 document.getElementById('btn-photo').addEventListener('click', savePhoto);
 document.getElementById('btn-reset').addEventListener('click', () => {
@@ -1731,7 +1740,7 @@ if (campRevisitBtn) {
     e.stopPropagation();
     const st = combat.getHUDState();
     const id = st.camp?.id || combat.lastLiberatedCamp?.id;
-    if (id && combat.revisitCamp(id)) showToast('Warband rekindled — prepare for battle · 敌军重整来袭！');
+    if (id) showToast('Camp secured permanently — defeated enemies do not return · 营地已永久解放，敌军不会复活');
   });
 }
 
@@ -2127,8 +2136,11 @@ const bossWrapEl = document.getElementById('boss-bar-wrap'), bossNameEl = docume
 const revisitBtnEl = document.getElementById('btn-camp-revisit'), vignetteEl = document.getElementById('damage-vignette');
 
 function updateHudText() {
+  const st = combat.getHUDState();
   posStateEl.textContent = `Explored ${visited.size}/${ALL_ZONES.length}` + (combat.kills > 0 ? ` · Felled ${combat.kills}` : '');
-  if (party.activeKind === 'gandalf') {
+  if (st.technique) {
+    weaponStateEl.textContent = `${st.technique.nameEn} · ${st.technique.nameZh} [${st.technique.input}]`;
+  } else if (party.activeKind === 'gandalf') {
     weaponStateEl.textContent = aragorn.beaconOn ? 'Gandalf · Staff Radiance ON (F)' : 'Gandalf · G Light Bolt / R Flame of Anor';
   } else {
     weaponStateEl.textContent = aragorn.swordDrawn ? 'Andúril · G Combo / R Heavy' : 'Andúril sheathed (F)';
@@ -2142,7 +2154,6 @@ function updateHudText() {
   }
   compassLabel.textContent = compassText();
 
-  const st = combat.getHUDState();
   const hpPct = THREE.MathUtils.clamp(st.hp / st.maxHp * 100, 0, 100);
   if (hpFillEl) hpFillEl.style.width = `${hpPct}%`;
   if (hpChipEl) hpChipEl.style.width = `${hpPct}%`;
@@ -2262,6 +2273,7 @@ function updateAtmosphere(dt) {
 }
 
 const distanceCulledMeshes = [];
+let normalDetail;
 scene.updateMatrixWorld(true);
 scene.traverse((o) => {
   if (!o.isMesh || !(o.userData.maxViewDistance > 0)) return;
@@ -2270,6 +2282,7 @@ scene.traverse((o) => {
   const center = o.geometry.boundingSphere.center.clone().applyMatrix4(o.matrixWorld);
   distanceCulledMeshes.push({ mesh: o, cx: center.x, cy: center.y, cz: center.z, r: o.geometry.boundingSphere.radius, maxD: o.userData.maxViewDistance });
 });
+normalDetail = new NormalDetailController(scene);
 
 function updateDistanceCulling() {
   const cam = camera.position;
@@ -2278,10 +2291,30 @@ function updateDistanceCulling() {
     const d = Math.hypot(cam.x - c.cx, (cam.y - c.cy) * 0.6, cam.z - c.cz) - c.r;
     c.mesh.visible = d < c.maxD;
   }
+  const normalPixels = birdMode ? (quality === 'ultra' ? 26 : quality === 'high' ? 42 : 54) : (quality === 'ultra' ? 12 : quality === 'high' ? 18 : 24);
+  const colourPixels = birdMode ? (quality === 'ultra' ? 1.4 : quality === 'high' ? 2.2 : 2.8) : 0;
+  normalDetail.update(camera, window.innerHeight, normalPixels, colourPixels);
+  if (normalDetail.stats.shadowChanged > 0) shadowDirty = true;
 }
 
 let zoneTimer = 0, hudTimer = 0, cullTimer = 0, fpsAccum = 0, fpsFrames = 0, fpsValue = 60, lowFpsTime = 0, adapted = false;
 let lastTime = performance.now(), simTime = 0, paused = false;
+let shadowTimer = 0, shadowDirty = true;
+const lastShadowAnchor = new THREE.Vector3(Infinity, Infinity, Infinity);
+
+function updateShadowScheduling(dt) {
+  shadowTimer += dt;
+  if (sun.target.position.distanceToSquared(lastShadowAnchor) > 0.01) {
+    lastShadowAnchor.copy(sun.target.position);
+    shadowDirty = true;
+  }
+  const interval = birdMode ? 1 / 6 : 1 / 12;
+  if (shadowDirty || shadowTimer >= interval) {
+    renderer.shadowMap.needsUpdate = true;
+    shadowTimer = 0;
+    shadowDirty = false;
+  }
+}
 
 function stepSimulation(dt, advanceNpcs = true) {
   simTime += dt;
@@ -2299,12 +2332,14 @@ function frame(now) {
   const rawDt = (now - lastTime) / 1000;
   lastTime = now;
   const dt = Math.min(0.25, Math.max(0.001, rawDt));
+  if (rawDt > 0.5) combat.resetTechniqueChain();
 
   stepSimulation(dt, true);
   updateAtmosphere(dt);
   updateCamera(Math.min(dt, 0.05), false);
 
   world.update(simTime, dt, pos, camera, { birdMode });
+  updateShadowScheduling(dt);
 
   if (activeNpc && !npcDialogEl.classList.contains('hidden')) {
     dialogTimer -= dt;
@@ -2335,9 +2370,10 @@ function frame(now) {
       adapted = true;
       sketch.ss = 0.9;
       sketch.setSize(window.innerWidth * renderer.getPixelRatio(), window.innerHeight * renderer.getPixelRatio());
-      sun.shadow.mapSize.set(1024, 1024);
+      sun.shadow.mapSize.set(1536, 1536);
       sun.shadow.map?.dispose();
       sun.shadow.map = null;
+      renderer.shadowMap.needsUpdate = true;
     }
   }
 
@@ -2365,7 +2401,7 @@ requestAnimationFrame(frame);
 window.__RIVENDELL__ = {
   THREE, scene, camera, renderer, sketch, physics, aragorn, pos, keys,
   zones: ALL_ZONES, rivendellZones: ZONES, mordorZones: MORDOR_ZONES, gondorZones: MINAS_TIRITH_ZONES,
-  npcs, audio, runeReveal, world, combat, party, gandalf: gandalfRig,
+  npcs, audio, runeReveal, world, combat, party, gandalf: gandalfRig, normalDetail,
   teleportById: (id) => {
     const z = ALL_ZONES.find(zz => zz.id === id);
     if (z) teleportToZone(z, false);
@@ -2406,6 +2442,7 @@ window.__RIVENDELL__ = {
     updateHudText();
     npcs.updateLabels(camera, window.innerWidth, window.innerHeight);
     world.update(simTime, 0, pos, camera, { birdMode });
+    updateShadowScheduling(0);
     fpsStateEl.textContent = `${fpsValue.toFixed(0)} fps`;
     camera.updateMatrixWorld(true);
     sketch.render();
@@ -2455,6 +2492,7 @@ window.__RIVENDELL__ = {
     runeActive: document.getElementById('rune-stage').classList.contains('active'),
     fps: fpsValue, passStats: sketch.lastStats || null,
     quality, sampleRatio: sketch.rtColor.width * sketch.rtColor.height / (window.innerWidth * window.innerHeight), samples: sketch.rtColor.samples,
+    normalSize: [sketch.rtNormal.width, sketch.rtNormal.height], detailLod: normalDetail.getStats(), shadowSize: sun.shadow.mapSize.x,
     cameraFar: camera.far, fogDensity: scene.fog.density ?? 0, fogNear: scene.fog.near ?? null, fogFar: scene.fog.far ?? null,
     terrainMatched: !!physics.groundSampler,
     playableRadius: world.landscape.stats.playableRadius, terrainRadius: world.landscape.stats.terrainRadius,

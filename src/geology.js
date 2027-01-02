@@ -27,6 +27,7 @@ export function applyRockTriplanar(material, { scale = 0.075, strength = 1.0 } =
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTriScale = { value: scale };
     shader.uniforms.uTriStrength = { value: strength };
+    shader.uniforms.uTriDistance = { value: 420 };
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vTriWorldPos;\nvarying vec3 vTriWorldNormal;')
       .replace('#include <worldpos_vertex>', /* glsl */`
@@ -47,6 +48,7 @@ export function applyRockTriplanar(material, { scale = 0.075, strength = 1.0 } =
         varying vec3 vTriWorldNormal;
         uniform float uTriScale;
         uniform float uTriStrength;
+        uniform float uTriDistance;
       `)
       .replace('#include <map_fragment>', /* glsl */`
         #ifdef USE_MAP
@@ -58,12 +60,16 @@ export function applyRockTriplanar(material, { scale = 0.075, strength = 1.0 } =
           vec4 triY = texture2D(map, triP.xz + vec2(0.43, 0.11));
           vec4 triZ = texture2D(map, triP.xy + vec2(0.29, 0.53));
           vec4 coarseSample = triX * triW.x + triY * triW.y + triZ * triW.z;
-          vec3 triPd = vTriWorldPos * (uTriScale * 3.7);
-          vec4 dX = texture2D(map, triPd.zy + vec2(0.61, 0.23));
-          vec4 dY = texture2D(map, triPd.xz + vec2(0.37, 0.71));
-          vec4 dZ = texture2D(map, triPd.xy + vec2(0.53, 0.41));
-          vec4 fineSample = dX * triW.x + dY * triW.y + dZ * triW.z;
-          vec4 triSample = mix(coarseSample, fineSample, 0.38);
+          float triDist = distance(cameraPosition, vTriWorldPos);
+          vec4 triSample = coarseSample;
+          if (triDist < uTriDistance) {
+            vec3 triPd = vTriWorldPos * (uTriScale * 3.7);
+            vec4 dX = texture2D(map, triPd.zy + vec2(0.61, 0.23));
+            vec4 dY = texture2D(map, triPd.xz + vec2(0.37, 0.71));
+            vec4 dZ = texture2D(map, triPd.xy + vec2(0.53, 0.41));
+            vec4 fineSample = dX * triW.x + dY * triW.y + dZ * triW.z;
+            triSample = mix(coarseSample, fineSample, 0.38);
+          }
           vec4 flatSample = texture2D(map, vMapUv);
           float steep = 1.0 - abs(triN.y);
           float triMix = mix(0.65, 1.0, smoothstep(0.12, 0.45, steep)) * uTriStrength;

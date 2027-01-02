@@ -308,7 +308,7 @@ export function populateForest({ scene, T, physics, clearOfBuildings, extraClear
 
   // Bucket containers keyed by part/geometry + spatial grid cell.
   const buckets = new Map();
-  const CELL_BIG = 340, CELL_NEAR = 220;
+  const CELL_BIG = 480, CELL_NEAR = 330;
   const cellInfoForMesh = [];
   function pushItem(part, geo, mat, cellSize, colorHex, treeIdx, transformFn, extra = null) {
     // transformFn runs on dummy before cell computation so position is final translation.
@@ -618,6 +618,10 @@ export function populateForest({ scene, T, physics, clearOfBuildings, extraClear
   const partMaterials = new Set();
   for (const b of buckets.values()) {
     const mesh = new THREE.InstancedMesh(b.geo, b.mat, b.items.length);
+    if (!b.geo.boundingSphere) b.geo.computeBoundingSphere();
+    let normalReferenceRadius = 0;
+    for (const item of b.items) normalReferenceRadius = Math.max(normalReferenceRadius, b.geo.boundingSphere.radius * item.matrix.getMaxScaleOnAxis());
+    mesh.userData.normalReferenceRadius = normalReferenceRadius;
     mesh.name = `Forest ${b.part} [${b.ox},${b.oz}]`;
     mesh.userData.forestPart = b.part;
     mesh.userData.cellSize = b.cellSize;

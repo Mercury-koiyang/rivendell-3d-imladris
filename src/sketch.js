@@ -14,6 +14,7 @@ uniform sampler2D tColor;
 uniform sampler2D tNormal;
 uniform sampler2D tDepth;
 uniform vec2 uRtSize;
+uniform vec2 uNormalSize;
 uniform float uPixelRatio;
 uniform float uNear;
 uniform float uFar;
@@ -102,6 +103,7 @@ void main() {
     return;
   }
 
+  vec3 baseCol = sampleSrgb(uv);
   float dC = linearDist(texture2D(tDepth, uv).x);
   float dW = linearDist(texture2D(tDepth, uv - vec2(px.x, 0.0)).x);
   float dE = linearDist(texture2D(tDepth, uv + vec2(px.x, 0.0)).x);
@@ -110,18 +112,18 @@ void main() {
   float dLap = abs(dW + dE + dS + dN - 4.0 * dC) / max(dC, 1.0);
   float depthEdge = smoothstep(0.010, 0.032, dLap);
 
-  vec3 nC = normAt(uv);
-  float nd = length(normAt(uv + vec2(px.x, 0.0)) - normAt(uv - vec2(px.x, 0.0)))
-           + length(normAt(uv + vec2(0.0, px.y)) - normAt(uv - vec2(0.0, px.y)))
-           + 0.5 * length(normAt(uv + px) - normAt(uv - px));
+  vec2 npx = 1.0 / uNormalSize;
+  float nd = length(normAt(uv + vec2(npx.x, 0.0)) - normAt(uv - vec2(npx.x, 0.0)))
+           + length(normAt(uv + vec2(0.0, npx.y)) - normAt(uv - vec2(0.0, npx.y)))
+           + 0.5 * length(normAt(uv + npx) - normAt(uv - npx));
   float normalEdge = smoothstep(1.08, 1.95, nd);
 
-  float cL = lumaAt(uv);
+  float cL = lumaOf(baseCol);
   float lL = lumaAt(uv - vec2(px.x * 2.2, 0.0));
   float rL = lumaAt(uv + vec2(px.x * 2.2, 0.0));
   float dL = lumaAt(uv - vec2(0.0, px.y * 2.2));
   float uL = lumaAt(uv + vec2(0.0, px.y * 2.2));
-  float softL = (cL * 2.0 + lL + rL + dL + uL) / 8.0;
+  float softL = (cL * 2.0 + lL + rL + dL + uL) / 6.0;
   float ringL = (lumaAt(uv - vec2(px.x * 4.0, 0.0)) + lumaAt(uv + vec2(px.x * 4.0, 0.0))
                + lumaAt(uv - vec2(0.0, px.y * 4.0)) + lumaAt(uv + vec2(0.0, px.y * 4.0))) * 0.25;
 
@@ -139,7 +141,7 @@ void main() {
 
   if (uMode < 0.5) {
     // ============ COLORED PENCIL (彩铅) ============
-    vec3 sceneCol = sampleSrgb(uv);
+    vec3 sceneCol = baseCol;
     float uPaper = clamp(max(uAsh, uMarsh * 0.55), 0.0, 1.0);
     // Medium cool-grey toned drawing paper: charcoal pigments draw darker, ember/ochre pencils glow brighter, outlines crisp.
     vec3 ashPaper = mix(vec3(0.56, 0.54, 0.56), vec3(0.56, 0.62, 0.61), clamp(uMarsh, 0.0, 1.0) * (1.0 - uAsh));
@@ -181,7 +183,7 @@ void main() {
     col = mix(col, hazeCol, fog * mix(0.24, 0.20, uPaper));
   } else if (uMode < 1.5) {
     // ============ GRAPHITE PENCIL (黑白铅笔) ============
-    vec3 s = sampleSrgb(uv);
+    vec3 s = baseCol;
     float gl = lumaOf(s);
     float uPaper = clamp(max(uAsh, uMarsh * 0.6), 0.0, 1.0);
     vec3 paperCol = mix(vec3(0.97, 0.952, 0.915), mix(vec3(0.42, 0.39, 0.37), vec3(0.45, 0.50, 0.50), uMarsh * 0.5), uPaper)
@@ -226,6 +228,7 @@ export class SketchRenderer {
 
     this.mode = 0; // 0 colored pencil, 1 graphite, 2 line art, 3 raw color
     this.ss = 1.4;
+    this.normalScale = 0.58;
     this.maxPixels = 10000000;
 
     const halfFloatOK = renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
@@ -250,7 +253,6 @@ export class SketchRenderer {
     this.normalMat = new THREE.MeshNormalMaterial({
       side: THREE.DoubleSide,
       blending: THREE.NoBlending,
-      fog: false,
     });
 
     this.uniforms = {
@@ -258,6 +260,7 @@ export class SketchRenderer {
       tNormal: { value: this.rtNormal.texture },
       tDepth: { value: this.rtColor.depthTexture },
       uRtSize: { value: new THREE.Vector2(16, 16) },
+      uNormalSize: { value: new THREE.Vector2(16, 16) },
       uPixelRatio: { value: 1.25 },
       uNear: { value: camera.near },
       uFar: { value: camera.far },
@@ -291,8 +294,11 @@ export class SketchRenderer {
     const rw = Math.max(2, Math.round(w * ss));
     const rh = Math.max(2, Math.round(h * ss));
     this.rtColor.setSize(rw, rh);
-    this.rtNormal.setSize(rw, rh);
+    const nrw = Math.max(2, Math.round(rw * this.normalScale));
+    const nrh = Math.max(2, Math.round(rh * this.normalScale));
+    this.rtNormal.setSize(nrw, nrh);
     this.uniforms.uRtSize.value.set(rw, rh);
+    this.uniforms.uNormalSize.value.set(nrw, nrh);
     this.uniforms.uPixelRatio.value = rw / Math.max(1, w);
   }
 
@@ -305,6 +311,7 @@ export class SketchRenderer {
     this.uniforms.uMode.value = this.mode;
 
     cam.layers.enable(2);
+    cam.layers.enable(3);
     r.setRenderTarget(this.rtColor);
     r.clear();
     r.render(scene, cam);
@@ -322,16 +329,21 @@ export class SketchRenderer {
         scene.background = null;
         scene.overrideMaterial = this.normalMat;
         cam.layers.disable(2);
+        cam.layers.disable(3);
         r.setClearColor(this.clearNormal, 1);
         r.setRenderTarget(this.rtNormal);
         r.clear();
         r.render(scene, cam);
+        this.lastStats.normalCalls = r.info.render.calls;
+        this.lastStats.normalTriangles = r.info.render.triangles;
+        this.lastStats.normalScale = this.normalScale;
       } finally {
         r.shadowMap.autoUpdate = prevShadowAuto;
         r.setClearColor(prevClear, prevAlpha);
         scene.overrideMaterial = null;
         scene.background = bg;
         cam.layers.enable(2);
+        cam.layers.enable(3);
       }
     }
 

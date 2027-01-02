@@ -160,6 +160,8 @@ export function buildInstancedBuckets(parent, partDefs, items, { cellSize = 220 
     const list = b.items;
     const def = b.def;
     const mesh = new THREE.InstancedMesh(def.geometry, def.material, list.length);
+    if (!def.geometry.boundingSphere) def.geometry.computeBoundingSphere();
+    let normalReferenceRadius = 0;
     let hasColor = false;
     for (let i = 0; i < list.length; i++) {
       const it = list[i];
@@ -171,6 +173,7 @@ export function buildInstancedBuckets(parent, partDefs, items, { cellSize = 220 
         it.sz !== undefined ? it.sz : 1,
       );
       dummy.updateMatrix();
+      normalReferenceRadius = Math.max(normalReferenceRadius, def.geometry.boundingSphere.radius * dummy.matrix.getMaxScaleOnAxis());
       mesh.setMatrixAt(i, dummy.matrix);
       if (it.color !== undefined) hasColor = true;
     }
@@ -183,6 +186,7 @@ export function buildInstancedBuckets(parent, partDefs, items, { cellSize = 220 
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     }
     mesh.instanceMatrix.needsUpdate = true;
+    mesh.userData.normalReferenceRadius = normalReferenceRadius;
     mesh.computeBoundingSphere();
     mesh.castShadow = def.castShadow !== undefined ? def.castShadow : false;
     mesh.receiveShadow = def.receiveShadow !== undefined ? def.receiveShadow : true;

@@ -495,6 +495,44 @@ function rockOverlapsAny(near, n, x, z, radius) {
   return false;
 }
 
+function clipAxis(origin, delta, min, max, interval) {
+  if (Math.abs(delta) < 1e-10) return origin >= min && origin <= max;
+  let a = (min - origin) / delta, b = (max - origin) / delta;
+  if (a > b) { const t = a; a = b; b = t; }
+  interval[0] = Math.max(interval[0], a);
+  interval[1] = Math.min(interval[1], b);
+  return interval[0] <= interval[1];
+}
+
+function segmentBoxTime(b, start, delta, pad) {
+  const dx = start.x - b.x, dz = start.z - b.z;
+  const ox = dx * b.c - dz * b.s, oz = dx * b.s + dz * b.c;
+  const vx = delta.x * b.c - delta.z * b.s, vz = delta.x * b.s + delta.z * b.c;
+  const interval = [0, 1];
+  if (!clipAxis(ox, vx, -b.hw - pad, b.hw + pad, interval)) return Infinity;
+  if (!clipAxis(start.y, delta.y, b.y0 - pad, b.y1 + pad, interval)) return Infinity;
+  if (!clipAxis(oz, vz, -b.hd - pad, b.hd + pad, interval)) return Infinity;
+  return interval[0];
+}
+
+function segmentCylinderTime(c, start, delta, pad) {
+  const interval = [0, 1];
+  if (!clipAxis(start.y, delta.y, c.y0 - pad, c.y1 + pad, interval)) return Infinity;
+  const ox = start.x - c.x, oz = start.z - c.z, r = c.r + pad;
+  const a = delta.x * delta.x + delta.z * delta.z;
+  const cc = ox * ox + oz * oz - r * r;
+  if (a < 1e-10) return cc <= 0 ? interval[0] : Infinity;
+  const b = ox * delta.x + oz * delta.z;
+  const disc = b * b - a * cc;
+  if (disc < 0) return Infinity;
+  const root = Math.sqrt(disc);
+  const enter = cc <= 0 ? 0 : (-b - root) / a;
+  const exit = (-b + root) / a;
+  interval[0] = Math.max(interval[0], enter);
+  interval[1] = Math.min(interval[1], exit);
+  return interval[0] <= interval[1] ? interval[0] : Infinity;
+}
+
 export class PhysicsWorld {
   constructor() {
     this.platforms = [];
@@ -678,8 +716,57 @@ export class PhysicsWorld {
     return best;
   }
 
-  resolveHorizontal(pos, radius, height = 1.78) {
-    const yLow = pos.y + 0.3;
+  moveHorizontal(pos, dx, dz, radius, height = 1.78, footLift = 0.08) {
+    const distance = Math.hypot(dx, dz);
+    if (!Number.isFinite(distance)) return pos;
+    const steps = Math.max(1, Math.ceil(distance / Math.max(0.05, radius * 0.45)));
+    const sx = dx / steps, sz = dz / steps;
+    for (let i = 0; i < steps; i++) {
+      const oldX = pos.x, oldZ = pos.z;
+      pos.x += sx; pos.z += sz;
+      this.resolveHorizontal(pos, radius, height, footLift);
+      if (this.rockBoxes.length
+        && this.rockCapsuleFree(oldX, pos.y, oldZ, radius, height, footLift)
+        && !this.rockCapsuleFree(pos.x, pos.y, pos.z, radius, height, footLift)) {
+        pos.x = oldX; pos.z = oldZ;
+        break;
+      }
+    }
+    return pos;
+  }
+
+  resolveVertical(pos, previousY, velocityY, radius = 0.36, height = 1.82) {
+    const result = { hitCeiling: false, hitFloor: false, velocityY, onGround: false };
+    const overlapsXZ = (x, z, b) => {
+      const dx = x - b.x, dz = z - b.z;
+      const lx = dx * b.c - dz * b.s, lz = dx * b.s + dz * b.c;
+      return Math.abs(lx) < b.hw + radius && Math.abs(lz) < b.hd + radius;
+    };
+    const boxes = this._queryGrid(this.boxGrid, pos.x - radius, pos.z - radius, pos.x + radius, pos.z + radius);
+    if (velocityY > 0) {
+      let ceiling = Infinity;
+      for (const b of boxes) {
+        if (previousY + height <= b.y0 + 1e-6 && pos.y + height >= b.y0 && overlapsXZ(pos.x, pos.z, b)) ceiling = Math.min(ceiling, b.y0);
+      }
+      if (ceiling < Infinity) {
+        pos.y = ceiling - height - 0.002;
+        result.hitCeiling = true; result.velocityY = 0;
+      }
+    } else if (velocityY < 0) {
+      let floor = -Infinity;
+      for (const b of boxes) {
+        if (previousY >= b.y1 - 1e-6 && pos.y <= b.y1 && overlapsXZ(pos.x, pos.z, b)) floor = Math.max(floor, b.y1);
+      }
+      if (floor > -Infinity) {
+        pos.y = floor;
+        result.hitFloor = true; result.onGround = true; result.velocityY = 0;
+      }
+    }
+    return result;
+  }
+
+  resolveHorizontal(pos, radius, height = 1.78, footLift = 0.3) {
+    const yLow = pos.y + footLift;
     const yHigh = pos.y + height;
 
     for (let iter = 0; iter < 3; iter++) {
@@ -726,11 +813,11 @@ export class PhysicsWorld {
       mordorPlayableClamp(pos);
     }
 
-    if (this.rockBoxes.length) this.resolveRockBoxes(pos, radius, height);
+    if (this.rockBoxes.length) this.resolveRockBoxes(pos, radius, height, footLift);
   }
 
-  resolveRockBoxes(pos, radius, height = 1.78) {
-    const cs = this.rockCell, yLow = pos.y + 0.3, yHigh = pos.y + height;
+  resolveRockBoxes(pos, radius, height = 1.78, footLift = 0.3) {
+    const cs = this.rockCell, yLow = pos.y + footLift, yHigh = pos.y + height;
     const stamp = ++this._rockQueryStamp;
     const near = this._rockNear;
     near.length = 0;
@@ -764,7 +851,7 @@ export class PhysicsWorld {
       const intervals = [];
       for (let i = 0; i < n; i++) {
         const b = near[i];
-        if (b.y1 <= py + 0.3 || b.y0 >= py + height) continue;
+        if (b.y1 <= py + footLift || b.y0 >= py + height) continue;
         const ex = b.hw + radius + 0.004, ez = b.hd + radius + 0.004;
         const wx = startX - b.x, wz = startZ - b.z;
         const lx0 = wx * b.c - wz * b.s, lz0 = wx * b.s + wz * b.c;
@@ -790,7 +877,7 @@ export class PhysicsWorld {
         const end = i < intervals.length ? intervals[i][0] : maxR;
         if (end > cur + 0.003) {
           const t = cur + Math.min(0.025, (end - cur) * 0.25);
-          if (t < bestT && this.rockCapsuleFree(startX + dx * t, py, startZ + dz * t, radius, height)) {
+          if (t < bestT && this.rockCapsuleFree(startX + dx * t, py, startZ + dz * t, radius, height, footLift)) {
             bestT = t; bestX = startX + dx * t; bestZ = startZ + dz * t;
           }
           break;
@@ -802,8 +889,8 @@ export class PhysicsWorld {
     mordorPlayableClamp(pos);
   }
 
-  rockCapsuleFree(x, y, z, radius, height) {
-    const cs = this.rockCell, yLow = y + 0.3, yHigh = y + height;
+  rockCapsuleFree(x, y, z, radius, height, footLift = 0.3) {
+    const cs = this.rockCell, yLow = y + footLift, yHigh = y + height;
     const gx0 = Math.floor(x / cs) - 1, gx1 = Math.floor(x / cs) + 1;
     const gz0 = Math.floor(z / cs) - 1, gz1 = Math.floor(z / cs) + 1;
     for (let gx = gx0; gx <= gx1; gx++) {
@@ -839,6 +926,59 @@ export class PhysicsWorld {
     return false;
   }
 
+  cameraSweep(start, end, pad = 0.32, extraPointBlocked = null) {
+    const delta = { x: end.x - start.x, y: end.y - start.y, z: end.z - start.z };
+    const distance = Math.hypot(delta.x, delta.y, delta.z);
+    if (distance < 1e-8) return 1;
+    const margin = pad + 0.05;
+    const minX = Math.min(start.x, end.x) - margin, maxX = Math.max(start.x, end.x) + margin;
+    const minZ = Math.min(start.z, end.z) - margin, maxZ = Math.max(start.z, end.z) + margin;
+    let first = 1;
+    for (const b of this._queryGrid(this.boxGrid, minX, minZ, maxX, maxZ)) {
+      first = Math.min(first, segmentBoxTime(b, start, delta, pad));
+      if (first === 0) return 0;
+    }
+    for (const c of this._queryGrid(this.cylGrid, minX, minZ, maxX, maxZ)) {
+      first = Math.min(first, segmentCylinderTime(c, start, delta, pad));
+      if (first === 0) return 0;
+    }
+    if (this.rockBoxes.length) {
+      const cs = this.rockCell, stamp = ++this._rockQueryStamp;
+      for (let gx = Math.floor(minX / cs); gx <= Math.floor(maxX / cs); gx++) {
+        for (let gz = Math.floor(minZ / cs); gz <= Math.floor(maxZ / cs); gz++) {
+          const arr = this.rockGrid.get((gx + 32768) * 65536 + (gz + 32768));
+          if (!arr) continue;
+          for (const b of arr) {
+            if (b._rq === stamp) continue;
+            b._rq = stamp;
+            first = Math.min(first, segmentBoxTime(b, start, delta, pad));
+            if (first === 0) return 0;
+          }
+        }
+      }
+    }
+    const stepLength = Math.min(0.35, Math.max(0.12, pad * 0.8));
+    const steps = Math.max(1, Math.ceil(distance * first / stepLength));
+    const blockedAt = (t) => {
+      const x = start.x + delta.x * t, y = start.y + delta.y * t, z = start.z + delta.z * t;
+      return y < this.heightAt(x, z) + pad || !!(extraPointBlocked && extraPointBlocked(x, y, z));
+    };
+    let safe = 0;
+    for (let i = 1; i <= steps; i++) {
+      const t = first * i / steps;
+      if (!blockedAt(t)) { safe = t; continue; }
+      let lo = safe, hi = t;
+      for (let j = 0; j < 8; j++) {
+        const mid = (lo + hi) * 0.5;
+        if (blockedAt(mid)) hi = mid; else lo = mid;
+      }
+      first = lo;
+      break;
+    }
+    if (first === 1) return 1;
+    return Math.max(0, Math.min(1, first - 0.025 / distance));
+  }
+
   // Camera-only blocking adds spatially hashed rockBoxes without changing pointBlocked's legacy contract.
   cameraPointBlocked(x, y, z, pad = 0.25) {
     if (this.pointBlocked(x, y, z, pad)) return true;
@@ -852,7 +992,7 @@ export class PhysicsWorld {
           if (!arr) continue;
           for (let i = 0; i < arr.length; i++) {
             const b = arr[i];
-            if (y < b.y0 || y > b.y1) continue;
+            if (y < b.y0 - pad || y > b.y1 + pad) continue;
             const dx = x - b.x, dz = z - b.z;
             if (Math.abs(dx) > b.hw + b.hd + pad || Math.abs(dz) > b.hw + b.hd + pad) continue;
             const lx = dx * b.c - dz * b.s, lz = dx * b.s + dz * b.c;
@@ -864,7 +1004,7 @@ export class PhysicsWorld {
     const boxCandidates = this._queryGrid(this.boxGrid, x - pad - 2, z - pad - 2, x + pad + 2, z + pad + 2);
     for (let i = 0; i < boxCandidates.length; i++) {
       const b = boxCandidates[i];
-      if (y < b.y0 || y > b.y1) continue;
+      if (y < b.y0 - pad || y > b.y1 + pad) continue;
       const dx = x - b.x, dz = z - b.z;
       if (Math.abs(dx) > b.hw + b.hd + pad || Math.abs(dz) > b.hw + b.hd + pad) continue;
       const lx = dx * b.c - dz * b.s, lz = dx * b.s + dz * b.c;
@@ -873,7 +1013,7 @@ export class PhysicsWorld {
     const cylCandidates = this._queryGrid(this.cylGrid, x - pad - 1, z - pad - 1, x + pad + 1, z + pad + 1);
     for (let i = 0; i < cylCandidates.length; i++) {
       const c = cylCandidates[i];
-      if (y < c.y0 || y > c.y1) continue;
+      if (y < c.y0 - pad || y > c.y1 + pad) continue;
       const dx = x - c.x, dz = z - c.z;
       if (dx * dx + dz * dz < (c.r + pad) * (c.r + pad)) return true;
     }
